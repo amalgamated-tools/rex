@@ -63,10 +63,12 @@ setup_links() {
   [ -e "$HOME/.local/share/claude" ] && [ ! -L "$HOME/.local/share/claude" ] \
     || ln -sfn "$cc_store" "$HOME/.local/share/claude"
   cc_latest=$(ls "$cc_store/versions" | sort -V | tail -1)
-  if [ -n "$cc_latest" ]; then
+  # If adopting the image's version failed, ~/.local/share/claude is still the image's
+  # own directory and may not hold the store's newest version. Then keep the old link.
+  if [ -n "$cc_latest" ] && [ -x "$HOME/.local/share/claude/versions/$cc_latest" ]; then
     ln -sfn "$HOME/.local/share/claude/versions/$cc_latest" "$HOME/.local/bin/claude"
   else
-    log "no Claude Code version found in $cc_store/versions"
+    log "Claude Code version store not ready; keeping the existing claude link"
   fi
 
   # Login shells: Alpine's /etc/profile resets PATH, so put the tools back on it.
@@ -79,15 +81,18 @@ done
 export PATH
 EOF
 
-  if gh auth status >/dev/null 2>&1; then
-    gh auth setup-git >/dev/null 2>&1 || log "gh auth setup-git failed"
+  # Optional, and gh can hit the network: bound each call so a stall can't hold up rex.
+  if timeout -k 5 20 gh auth status >/dev/null 2>&1; then
+    timeout -k 5 20 gh auth setup-git >/dev/null 2>&1 || log "gh auth setup-git failed"
   fi
-  command -v mise >/dev/null 2>&1 && mise reshim >/dev/null 2>&1
+  if command -v mise >/dev/null 2>&1; then
+    timeout -k 5 30 mise reshim >/dev/null 2>&1 || log "mise reshim failed"
+  fi
   return 0
 }
 
 # Clone or fast-forward the private overlay repo and run its boot.sh.
-# REX_OVERLAY_REPO is owner/name or a full https URL. REX_OVERLAY_TOKEN, if set, is sent
+# REX_OVERLAY_REPO is owner/name on GitHub, or any git URL or path. REX_OVERLAY_TOKEN, if set, is sent
 # as an HTTP header and never written to disk.
 run_overlay() {
   [ -n "$REX_OVERLAY_REPO" ] || return 0
@@ -103,26 +108,42 @@ run_overlay() {
   fi
   # Ignore credential helpers (gh) so a stale login can't shadow the token.
   set -- "$@" -c credential.helper= -c core.askPass=true
+  # A checkout of a different repo (REX_OVERLAY_REPO changed) is never pulled or run:
+  # that would send the token to the old remote and run the old boot.sh.
+  if [ -d "$dir/.git" ] && [ "$(git -C "$dir" remote get-url origin 2>/dev/null)" != "$url" ]; then
+    log "overlay checkout is from another repo; replacing it with $REX_OVERLAY_REPO"
+    rm -rf "$dir.old" && mv "$dir" "$dir.old"
+  fi
   if [ -d "$dir/.git" ]; then
-    timeout 60 git "$@" -C "$dir" pull -q --ff-only </dev/null \
+    timeout -k 10 60 git "$@" -C "$dir" pull -q --ff-only </dev/null \
       || log "overlay pull failed; using the existing checkout"
   else
     rm -rf "$dir.tmp"
-    if timeout 120 git "$@" clone -q "$url" "$dir.tmp" </dev/null; then
-      mv "$dir.tmp" "$dir"
+    if timeout -k 10 120 git "$@" clone -q "$url" "$dir.tmp" </dev/null; then
+      mv "$dir.tmp" "$dir" && rm -rf "$dir.old"
     else
       rm -rf "$dir.tmp"
-      log "overlay clone of $REX_OVERLAY_REPO failed"
+      log "overlay clone of $REX_OVERLAY_REPO failed; not running an overlay"
       return 0
     fi
   fi
   if [ -x "$dir/boot.sh" ]; then
-    REX_DATA=$DATA timeout 300 "$dir/boot.sh" </dev/null || log "overlay boot.sh exited with $?"
+    # -k: boot.sh gets SIGKILL 10s after SIGTERM, so it can't hold up rex past the limit.
+    REX_DATA=$DATA timeout -k 10 300 "$dir/boot.sh" </dev/null || log "overlay boot.sh exited with $?"
   fi
   return 0
 }
 
 export REX_TAILSCALE_HOSTNAME="${REX_TAILSCALE_HOSTNAME:-${RENDER_SERVICE_NAME:-rex}}"
+
+# scripts/new-instance.sh sets REX_REQUIRE_AUTHKEY=1. Until TS_AUTHKEY arrives (the env
+# group is linked), a node with no saved identity waits here instead of starting rex,
+# so it never writes an unenrolled identity to the disk.
+authkey_gate() {
+  [ "$REX_REQUIRE_AUTHKEY" = 1 ] && [ -z "$TS_AUTHKEY" ] && [ ! -e "$DATA/tsnet/node/tailscaled.state" ] || return 0
+  log "REX_REQUIRE_AUTHKEY=1 but TS_AUTHKEY is empty and no node identity is saved; waiting for a deploy with TS_AUTHKEY"
+  exec sleep infinity
+}
 
 case $1 in
   --links-only)
@@ -137,6 +158,7 @@ case $1 in
 esac
 
 setup_links
+authkey_gate
 run_overlay
 [ $# -gt 0 ] || set -- sh
 exec "$@"

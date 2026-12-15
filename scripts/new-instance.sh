@@ -36,7 +36,7 @@ cli_yaml=${RENDER_CLI_CONFIG_PATH:-$HOME/.render/cli.yaml}
 yaml_get() { [ -f "$cli_yaml" ] && sed -n "s/^$1: *//p" "$cli_yaml" | head -1; }
 key=${RENDER_API_KEY:-$(sed -n '/^api:/,/^[^ ]/s/^ *key: *//p' "$cli_yaml" 2>/dev/null | head -1)}
 [ -n "$key" ] || die "set RENDER_API_KEY or run 'render login'"
-owner=${owner:-$(yaml_get workspace)}
+owner=${owner:-$(yaml_get workspace || true)}
 [ -n "$owner" ] || die "pass --owner tea-... (no workspace in $cli_yaml)"
 
 api() { # METHOD PATH [JSON]
@@ -81,6 +81,7 @@ body=$(jq -n --arg name "$name" --arg owner "$owner" --arg repo "$repo" --arg br
   --arg region "$region" --arg plan "$plan" --argjson disk "$disk" '{
     type: "background_worker", name: $name, ownerId: $owner,
     repo: $repo, branch: $branch, autoDeploy: "yes",
+    envVars: [{key: "REX_REQUIRE_AUTHKEY", value: "1"}],
     serviceDetails: {
       runtime: "docker", region: $region, plan: $plan,
       envSpecificDetails: {dockerfilePath: "./Dockerfile", dockerContext: "."},
@@ -99,11 +100,20 @@ id=$(printf '%s' "$created" | jq -r '.service.id')
 first=$(printf '%s' "$created" | jq -r '.deployId // empty')
 echo "created $id"
 
-# The create call starts a deploy before the env group is linked, so that deploy would
-# boot without TS_AUTHKEY. Link the group, cancel the first deploy, and start a new one.
-api POST "/env-groups/$group_id/services/$id" '{}' >/dev/null
-[ -z "$first" ] || api POST "/services/$id/deploys/$first/cancel" '{}' >/dev/null 2>&1 || true
-api POST "/services/$id/deploys" '{}' >/dev/null
-echo "linked $group and started a deploy"
+# The create call starts a deploy before the env group is linked. REX_REQUIRE_AUTHKEY=1
+# makes that deploy wait (rex-boot) instead of starting rex without TS_AUTHKEY, so losing
+# the race to cancel it is harmless. If linking fails, suspend the worker so it can't run
+# half-configured.
+if ! api POST "/env-groups/$group_id/services/$id" '{}' >/dev/null; then
+  api POST "/services/$id/suspend" '{}' >/dev/null 2>&1 || true
+  die "linking $group failed; suspended $id (fix it, then link the group and resume)"
+fi
+if [ -n "$first" ]; then
+  api POST "/services/$id/deploys/$first/cancel" '{}' >/dev/null 2>&1 \
+    || echo "could not cancel the first deploy $first (it will wait for TS_AUTHKEY)"
+fi
+deploy=$(api POST "/services/$id/deploys" '{}' | jq -r '.id // empty')
+[ -n "$deploy" ] || die "linked $group, but starting a deploy failed; deploy $id from the dashboard"
+echo "linked $group and started deploy $deploy"
 echo "dashboard: https://dashboard.render.com/worker/$id"
 echo "when it's up: rex -S $name.<your-tailnet>.ts.net ls"

@@ -27,11 +27,15 @@ rex is a terminal multiplexer, so a connection to it is a shell. Over plain HTTP
 2. **Turn on MagicDNS and HTTPS Certificates** in the Tailscale admin console under DNS. rex serves its API over HTTPS on the tailnet and needs a certificate.
 3. **Click "Deploy to Render"** above and paste the key when Render asks for `TS_AUTHKEY`. Leave `REX_OVERLAY_REPO` and `REX_OVERLAY_TOKEN` empty unless you use an [overlay](#private-overlay).
 
-The Blueprint creates `rex-va-1` in virginia on the `pro` plan with a 20 GB disk, plus a `rex-shared` env group that holds the settings every instance shares. Claude Code wants more memory than `starter` has, and the Claude Code version store alone takes about 1 GB of disk.
+The Blueprint creates `rex-va-1` in virginia on the `pro` plan with a 20 GB disk. Claude Code wants more memory than `starter` has, and the Claude Code version store alone takes about 1 GB of disk.
 
 ### More instances
 
-Name instances `rex-<region>-<n>`. The service name is also the tailnet hostname. Create the next one with:
+Name instances `rex-<region>-<n>`. The service name is also the tailnet hostname.
+
+First, create an environment group named `rex-shared` once in the Render Dashboard. Set `TS_AUTHKEY` in it, plus `REX_OVERLAY_REPO` and `REX_OVERLAY_TOKEN` if you use an overlay. The Blueprint can't create this group for you, because Render ignores `sync: false` values inside Blueprint env groups and would leave the secrets out.
+
+Then create the next instance with:
 
 ```sh
 scripts/new-instance.sh --dry-run      # shows the name it would use, e.g. rex-va-2
@@ -39,6 +43,8 @@ scripts/new-instance.sh                # --region, --plan, --disk and --name ove
 ```
 
 The script uses your `render login` (or `RENDER_API_KEY`). It creates the worker with a disk, links the `rex-shared` env group, and deploys. Every instance shares one `TS_AUTHKEY`, so make it reusable.
+
+Creating the service starts a deploy before the env group is linked. The script sets `REX_REQUIRE_AUTHKEY=1` on the service, so that first deploy waits instead of starting rex without `TS_AUTHKEY`. While it waits, it logs `waiting for a deploy with TS_AUTHKEY`. A node that already has a saved identity starts normally. If linking the group fails, the script suspends the worker.
 
 To rename an instance, rename the Render service (or set `REX_TAILSCALE_HOSTNAME`) and restart it. rex sends the hostname at every start, so the node keeps its identity and only its name changes. This works unless someone renamed the node by hand in the Tailscale admin console. rex requests a new certificate for the new name, and you'll need to update the endpoint in `rex hosts`.
 
@@ -73,6 +79,7 @@ rex -S va-1 new
 | `REX_TAILSCALE_HOSTNAME` | the Render service name | Device name on your tailnet. |
 | `REX_OVERLAY_REPO` | *(none)* | Private repo (`owner/name` on GitHub, or any git URL) that `rex-boot` clones to `/data/overlay` and runs `boot.sh` from. See [Private overlay](#private-overlay). |
 | `REX_OVERLAY_TOKEN` | *(none)* | Read-only GitHub token for `REX_OVERLAY_REPO`. It is sent as an HTTP header and never written to disk. |
+| `REX_REQUIRE_AUTHKEY` | *(none)* | When `1`, a node with no saved identity waits for `TS_AUTHKEY` instead of starting. `scripts/new-instance.sh` sets it. |
 | `REX_STATE_DIR` | `/data` | Where rex keeps sessions and the Tailscale state. Keep this on the disk. |
 
 The image includes [Claude Code](https://claude.com/claude-code), `gh`, the Render CLI, `mise`, `nano` and `jq`. Run `claude`, `gh auth login` and `render login` once in a session. The logins are kept on the disk.
