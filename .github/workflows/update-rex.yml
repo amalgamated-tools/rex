@@ -35,8 +35,8 @@ jobs:
         env:
           PINNED_KEY: ${{ steps.pinned.outputs.REX_APK_KEY }}
         run: |
-          upstream=$(curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sed -n 's/^APK_KEY_NAME=//p')
-          echo "install.sh APK_KEY_NAME=$upstream"
+          upstream=$(curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sed -n 's/^APK_KEY_NAMES=//p')
+          echo "install.sh APK_KEY_NAMES=$upstream"
           if [ "$upstream" != "$PINNED_KEY" ]; then
             echo "::error file=Dockerfile::install.sh now names signing key '$upstream', but the Dockerfile pins '$PINNED_KEY'. Review the change and update REX_APK_KEY."
             exit 1
