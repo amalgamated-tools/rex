@@ -90,12 +90,21 @@ fi
 # URL-encode the name, then accept only an exact name match, and only one: linking the
 # wrong group would hand the new worker someone else's secrets.
 group_q=$(jq -rn --arg g "$group" '$g|@uri')
-groups=$(api GET "/env-groups?ownerId=$owner&name=$group_q") \
-  || die "could not look up env group $group in $owner"
-matches=$(printf '%s' "$groups" | jq -r --arg g "$group" '[.[] | (.envGroup // .) | select(.name == $g) | .id] | length') \
-  || die "could not parse the env group lookup"
+# Collect matches from every page, so a duplicate on a later page is still caught.
+ids= cursor=
+while :; do
+  page=$(api GET "/env-groups?ownerId=$owner&name=$group_q&limit=100${cursor:+&cursor=$cursor}") \
+    || die "could not look up env group $group in $owner"
+  found=$(printf '%s' "$page" | jq -r --arg g "$group" '.[] | (.envGroup // .) | select(.name == $g) | .id') \
+    || die "could not parse the env group lookup"
+  ids="$ids${found:+$found
+}"
+  [ "$(printf '%s' "$page" | jq length)" -eq 100 ] || break
+  cursor=$(printf '%s' "$page" | jq -r '.[-1].cursor')
+done
+matches=$(printf '%s' "$ids" | grep -c . || true)
 [ "$matches" -le 1 ] || die "$matches env groups named $group in $owner; rename or delete the extras"
-group_id=$(printf '%s' "$groups" | jq -r --arg g "$group" '[.[] | (.envGroup // .) | select(.name == $g) | .id][0] // empty')
+group_id=$(printf '%s' "$ids" | head -1)
 if [ -z "$group_id" ]; then
   [ -n "$dry" ] || die "env group $group not found in $owner; create it first (see README)"
   group_id="missing: create it before a real run"

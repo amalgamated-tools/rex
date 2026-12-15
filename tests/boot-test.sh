@@ -11,7 +11,7 @@ cleanup() { rm -rf "$work"; [ ${#vols[@]} -eq 0 ] || docker volume rm -f "${vols
 trap cleanup EXIT
 # Runs in this shell (not a $(...) subshell) so vols, and with it the cleanup, sees every volume.
 newvol() { local v; v=$(docker volume create) || exit 1; vols+=("$v"); printf -v "$1" '%s' "$v"; }
-newvol va; newvol vb; newvol vc; newvol vd; newvol ve; newvol vf; newvol vg; newvol vh
+newvol va; newvol vb; newvol vc; newvol vd; newvol ve; newvol vf; newvol vg; newvol vh; newvol vi
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
 mkrepo() { # DIR BOOT_SH_BODY
   mkdir -p "$1" && printf '#!/bin/sh\n%s\n' "$2" > "$1/boot.sh" && chmod +x "$1/boot.sh"
@@ -142,6 +142,17 @@ out=$(run -v "$vg:/data" -e REX_OVERLAY_REPO=/src/one --entrypoint sh "$img" -c 
   rex-boot true 2>/dev/null; rex-boot true 2>/dev/null
   tr "\n" " " </data/overlay-runs; ls -d /data/overlay.old.* 2>/dev/null | wc -l')
 check "an insteadOf rewrite doesn't move a valid checkout aside" '[[ $out == "one one 0" ]]'
+
+# An origin with two URLs (another repo first, the configured one last) is displaced, not
+# pulled: a fetch would use the first URL.
+out=$(run -v "$vi:/data" -e REX_OVERLAY_REPO=/src/one --entrypoint sh "$img" -c '
+  rex-boot true 2>/dev/null
+  git -C /data/overlay config remote.origin.url /src/evil
+  git -C /data/overlay config --add remote.origin.url /src/one
+  rex-boot true 2>/dev/null
+  tr "\n" " " </data/overlay-runs; ls -d /data/overlay.old.* | wc -l; git -C /data/overlay config --get-all remote.origin.url')
+check "an origin with two URLs is displaced, not pulled" \
+  '[[ $out == "one one 1"$'"'"'\n'"'"'"/src/one" ]]'
 
 # REX_REQUIRE_AUTHKEY gate: waits with no key and no identity; runs once a key is set.
 out=$(timeout 15 docker run --rm -v "$va:/data" -e REX_REQUIRE_AUTHKEY=1 "$img" sh -c 'echo started' 2>&1)

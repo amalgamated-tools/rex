@@ -33,6 +33,7 @@ case "$method ${path%%\?*}" in
   "GET /services") [ "$FAKE_SCENARIO" = services-fail ] && fail; echo "${FAKE_SERVICES:-[]}" ;;
   "GET /env-groups") [ "$FAKE_SCENARIO" = groups-fail ] && fail; echo "${path#*\?}" > "$FAKE_LOG.query"
     groups=$FAKE_GROUPS; [ -n "$groups" ] || groups='[{"id":"evg-1","name":"rex-shared"}]'
+    case $path in *cursor=*) groups=${FAKE_GROUPS_PAGE2:-[]} ;; esac
     echo "$groups" ;;
   "POST /services") echo '{"service":{"id":"srv-1"},"deployId":"dep-0"}' ;;
   "POST /env-groups/evg-1/services/srv-1") [[ $FAKE_SCENARIO == link-fails* ]] && fail; echo '{}' ;;
@@ -50,7 +51,8 @@ ni() { # SCENARIO [ARGS...]: run the script with the fake API; sets out, status,
   : > "$work/log"; rm -f "$work/log.body"
   out=$(env -i PATH="$work/bin:$jqdir:/usr/bin:/bin" HOME="$work/home" \
     RENDER_API_KEY=test-key FAKE_LOG="$work/log" FAKE_SCENARIO="$scenario" \
-    FAKE_SERVICES="${FAKE_SERVICES:-[]}" FAKE_GROUPS="${FAKE_GROUPS:-}" sh "$script" --owner tea-test "$@" 2>&1)
+    FAKE_SERVICES="${FAKE_SERVICES:-[]}" FAKE_GROUPS="${FAKE_GROUPS:-}" \
+    FAKE_GROUPS_PAGE2="${FAKE_GROUPS_PAGE2:-}" sh "$script" --owner tea-test "$@" 2>&1)
   status=$?
   calls=$(tr '\n' '|' < "$work/log")
 }
@@ -104,6 +106,17 @@ check "a near-miss name counts as not found" '(( status != 0 )) && [[ $out == *"
 FAKE_GROUPS='[{"id":"evg-1","name":"rex shared&x"}]' ni ok --dry-run --group 'rex shared&x'
 check "the group name is URL-encoded in the lookup" \
   '(( status == 0 )) && [[ $(cat "$work/log.query") == *"name=rex%20shared%26x"* && $out == *"(evg-1)"* ]]'
+
+# Paging: a full first page (100) is followed by the next one.
+page_of() { # COUNT NAME: COUNT groups named NAME with cursors, as JSON
+  jq -cn --argjson n "$1" --arg name "$2" '[range($n) | {cursor: "c\(.)", envGroup: {id: "evg-u\(.)", name: $name}}]'
+}
+full_unrelated=$(page_of 100 other)
+FAKE_GROUPS=$full_unrelated FAKE_GROUPS_PAGE2='[{"id":"evg-1","name":"rex-shared"}]' ni ok --dry-run
+check "a match on the second page is found" '(( status == 0 )) && [[ $out == *"(evg-1)"* ]]'
+FAKE_GROUPS=$(jq -c '.[0:99] + [{cursor: "c99", envGroup: {id: "evg-1", name: "rex-shared"}}]' <<<"$full_unrelated") \
+  FAKE_GROUPS_PAGE2='[{"id":"evg-2","name":"rex-shared"}]' ni ok
+check "a duplicate split across pages is caught" '(( status != 0 )) && [[ $out == *"2 env groups named rex-shared"* && $calls != *POST* ]]'
 
 # Missing configuration.
 out=$(env -i PATH="$work/bin:$jqdir:/usr/bin:/bin" HOME="$work/none" RENDER_API_KEY=k sh "$script" --dry-run 2>&1)

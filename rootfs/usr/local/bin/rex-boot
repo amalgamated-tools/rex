@@ -139,9 +139,10 @@ run_overlay() {
   # moved aside: pulling it would send the token to the old remote and run its boot.sh.
   # It goes to a new $dir.old.* path and is kept, so nothing in it is ever deleted.
   # Compare the raw configured URL: `git remote get-url` applies url.*.insteadOf rewrites,
-  # which would make a valid checkout look foreign on every boot.
+  # which would make a valid checkout look foreign on every boot. --get-all must yield
+  # exactly that one URL: with several, a fetch uses the first while --get shows the last.
   if { [ -e "$dir" ] || [ -L "$dir" ]; } && ! { [ -d "$dir/.git" ] \
-       && [ "$(git -C "$dir" config --get remote.origin.url 2>/dev/null)" = "$url" ]; }; then
+       && [ "$(git -C "$dir" config --get-all remote.origin.url 2>/dev/null)" = "$url" ]; }; then
     aside=$(mktemp -d "$dir.old.XXXXXX") && rmdir "$aside" && mv -T "$dir" "$aside" || {
       log "could not move $dir aside; not running an overlay"
       return 0
