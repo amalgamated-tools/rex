@@ -1,0 +1,142 @@
+#!/bin/sh
+# Container entrypoint (after tini). Makes the root filesystem point at the persistent disk,
+# runs the optional private overlay, then execs the command (rex server run ...).
+#
+# Only $REX_STATE_DIR (/data, a Render disk) survives a restart. Everything here is
+# best-effort: a failed step is logged and skipped, and rex always starts.
+#
+#   rex-boot CMD...        set up, run the overlay, exec CMD (the image's ENTRYPOINT)
+#   rex-boot --links-only  set up links only; for a Claude Code SessionStart hook
+#   rex-boot --overlay     set up links, then pull and run the overlay; no exec
+
+DATA=${REX_STATE_DIR:-/data}
+HOME=${HOME:-/root}
+export HOME
+
+log() { echo "rex-boot: $*" >&2; }
+
+# Move a real directory found on the ephemeral disk to $DATA if $DATA has none yet;
+# otherwise rename it aside so the $DATA copy wins. Then link it.
+persist_dir() {
+  src=$1 dst=$2
+  if [ -d "$src" ] && [ ! -L "$src" ]; then
+    if [ ! -e "$dst" ]; then
+      mkdir -p "$(dirname "$dst")" && mv "$src" "$dst"
+    else
+      mv "$src" "$src.ephemeral-$(date +%s)"
+    fi
+  fi
+  mkdir -p "$dst" "$(dirname "$src")"
+  ln -sfn "$dst" "$src"
+}
+
+setup_links() {
+  persist_dir "$HOME/.config/gh" "$DATA/.config/gh"
+  persist_dir "$HOME/.render" "$DATA/.render"
+  persist_dir "$HOME/.config/mise" "$DATA/mise/config"
+  persist_dir "$HOME/.local/share/mise" "$DATA/mise"
+  persist_dir "$HOME/.copilot" "$DATA/copilot/home"
+  persist_dir "$HOME/.cache/copilot" "$DATA/copilot/cache"
+  persist_dir "$HOME/.config/rex" "$DATA/.config/rex"
+  mkdir -p "$DATA/bin"
+
+  # Claude Code native install: keep versions on the disk so `claude update` survives
+  # restarts. Versions found on the ephemeral disk (the one baked into the image) are
+  # adopted into the store, and ~/.local/bin/claude points to the newest version.
+  cc_store=$DATA/opt/claude-code
+  mkdir -p "$cc_store/versions" "$HOME/.local/bin" "$HOME/.local/share"
+  if [ -d "$HOME/.local/share/claude" ] && [ ! -L "$HOME/.local/share/claude" ]; then
+    # Copy each version file on its own: BusyBox `cp -an dir/.` silently skips existing
+    # directories and still exits 0. Delete the ephemeral copy only if every version is
+    # in the store.
+    cc_ok=1
+    for f in "$HOME"/.local/share/claude/versions/*; do
+      [ -f "$f" ] || continue
+      v=$(basename "$f")
+      if ! cmp -s "$f" "$cc_store/versions/$v"; then
+        cp -p "$f" "$cc_store/versions/.$v.tmp" && mv "$cc_store/versions/.$v.tmp" "$cc_store/versions/$v"
+      fi
+      cmp -s "$f" "$cc_store/versions/$v" || cc_ok=0
+    done
+    [ "$cc_ok" = 1 ] && rm -rf "$HOME/.local/share/claude"
+  fi
+  [ -e "$HOME/.local/share/claude" ] && [ ! -L "$HOME/.local/share/claude" ] \
+    || ln -sfn "$cc_store" "$HOME/.local/share/claude"
+  cc_latest=$(ls "$cc_store/versions" | sort -V | tail -1)
+  if [ -n "$cc_latest" ]; then
+    ln -sfn "$HOME/.local/share/claude/versions/$cc_latest" "$HOME/.local/bin/claude"
+  else
+    log "no Claude Code version found in $cc_store/versions"
+  fi
+
+  # Login shells: Alpine's /etc/profile resets PATH, so put the tools back on it.
+  cat > /etc/profile.d/rex.sh <<EOF
+export USE_BUILTIN_RIPGREP=0
+export CLAUDE_CONFIG_DIR=\${CLAUDE_CONFIG_DIR:-$DATA/claude}
+for d in "$DATA/mise/shims" "$DATA/bin" "\$HOME/.local/bin"; do
+  case ":\$PATH:" in *":\$d:"*) ;; *) PATH="\$d:\$PATH" ;; esac
+done
+export PATH
+EOF
+
+  if gh auth status >/dev/null 2>&1; then
+    gh auth setup-git >/dev/null 2>&1 || log "gh auth setup-git failed"
+  fi
+  command -v mise >/dev/null 2>&1 && mise reshim >/dev/null 2>&1
+  return 0
+}
+
+# Clone or fast-forward the private overlay repo and run its boot.sh.
+# REX_OVERLAY_REPO is owner/name or a full https URL. REX_OVERLAY_TOKEN, if set, is sent
+# as an HTTP header and never written to disk.
+run_overlay() {
+  [ -n "$REX_OVERLAY_REPO" ] || return 0
+  dir=$DATA/overlay
+  case $REX_OVERLAY_REPO in
+    *://*|/*) url=$REX_OVERLAY_REPO ;;
+    *) url=https://github.com/$REX_OVERLAY_REPO.git ;;
+  esac
+  set --
+  if [ -n "$REX_OVERLAY_TOKEN" ]; then
+    auth=$(printf 'x-access-token:%s' "$REX_OVERLAY_TOKEN" | base64 | tr -d '\n')
+    set -- -c "http.extraHeader=Authorization: Basic $auth"
+  fi
+  # Ignore credential helpers (gh) so a stale login can't shadow the token.
+  set -- "$@" -c credential.helper= -c core.askPass=true
+  if [ -d "$dir/.git" ]; then
+    timeout 60 git "$@" -C "$dir" pull -q --ff-only </dev/null \
+      || log "overlay pull failed; using the existing checkout"
+  else
+    rm -rf "$dir.tmp"
+    if timeout 120 git "$@" clone -q "$url" "$dir.tmp" </dev/null; then
+      mv "$dir.tmp" "$dir"
+    else
+      rm -rf "$dir.tmp"
+      log "overlay clone of $REX_OVERLAY_REPO failed"
+      return 0
+    fi
+  fi
+  if [ -x "$dir/boot.sh" ]; then
+    REX_DATA=$DATA timeout 300 "$dir/boot.sh" </dev/null || log "overlay boot.sh exited with $?"
+  fi
+  return 0
+}
+
+export REX_TAILSCALE_HOSTNAME="${REX_TAILSCALE_HOSTNAME:-${RENDER_SERVICE_NAME:-rex}}"
+
+case $1 in
+  --links-only)
+    setup_links
+    exit 0
+    ;;
+  --overlay)
+    setup_links
+    run_overlay
+    exit 0
+    ;;
+esac
+
+setup_links
+run_overlay
+[ $# -gt 0 ] || set -- sh
+exec "$@"

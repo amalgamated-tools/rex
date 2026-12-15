@@ -1,15 +1,25 @@
-services:
-  - type: worker
-    name: rex
-    runtime: docker
-    plan: starter # persistent disks need a paid plan
-    dockerfilePath: ./Dockerfile
+# One-click deploy. For more instances, use scripts/new-instance.sh: it names them
+# rex-<region>-<n> and links the shared env group instead of creating a new one.
+envVarGroups:
+  - name: rex-shared
     envVars:
       - key: TS_AUTHKEY
-        sync: false # set in the Dashboard: a Tailscale auth key
-      - key: REX_TAILSCALE_HOSTNAME
-        value: rex-render
+        sync: false # a reusable, tagged, non-ephemeral Tailscale auth key
+      - key: REX_OVERLAY_REPO
+        sync: false # optional: owner/name of a private repo with a boot.sh (see README)
+      - key: REX_OVERLAY_TOKEN
+        sync: false # optional: read-only GitHub token for REX_OVERLAY_REPO
+
+services:
+  - type: worker
+    name: rex-va-1 # also the tailnet hostname, unless REX_TAILSCALE_HOSTNAME is set
+    runtime: docker
+    region: virginia
+    plan: pro # Claude Code and builds want real memory; disks need a paid plan
+    dockerfilePath: ./Dockerfile
+    envVars:
+      - fromGroup: rex-shared
     disk:
       name: rex-data
       mountPath: /data
-      sizeGB: 1
+      sizeGB: 20

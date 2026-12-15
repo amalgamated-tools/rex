@@ -21,23 +21,44 @@ RUN wget -O "/etc/apk/keys/${REX_APK_KEY}" "https://pkgs.superlogical.com/rex/ke
 # Claude Code, via the native installer. On musl (Alpine) it needs libgcc, libstdc++ and a
 # system ripgrep (USE_BUILTIN_RIPGREP=0). The installer puts the binary under /root/.local;
 # the /usr/local/bin symlink keeps it on PATH for login shells, because Alpine's
-# /etc/profile resets PATH. Config and login live on the disk (CLAUDE_CONFIG_DIR) so they
-# survive redeploys; the profile.d file sets it for login shells that drop the image ENV.
+# /etc/profile resets PATH. Config and login live on the disk (CLAUDE_CONFIG_DIR). At each
+# start rex-boot moves this version into /data/opt/claude-code and links the newest one
+# there, so `claude update` survives redeploys too.
 ENV USE_BUILTIN_RIPGREP=0 \
     CLAUDE_CONFIG_DIR=/data/claude
 RUN apk add --no-cache curl git libgcc libstdc++ ripgrep \
  && curl -fsSL https://claude.ai/install.sh | bash \
  && ln -sf /root/.local/bin/claude /usr/local/bin/claude \
- && printf 'export USE_BUILTIN_RIPGREP=0\nexport CLAUDE_CONFIG_DIR=/data/claude\n' > /etc/profile.d/claude.sh \
  && claude --version
 
-# Persistent state: saved sessions and the embedded Tailscale node identity.
-# Mount a Render disk here so the node doesn't re-enroll on every deploy.
-ENV REX_STATE_DIR=/data \
-    REX_TAILSCALE_HOSTNAME=rex-render
+# Tools for interactive sessions. Their config and logins live on the disk: rex-boot links
+# ~/.config/gh, ~/.render, mise's dirs and the rest to /data at every start.
+# mise comes from its release, because Alpine's package is too old to pick the right
+# prebuilt Python. Bump these pins by hand.
+ARG RENDER_CLI_VERSION=2.44.0
+ARG MISE_VERSION=2026.12.9
+RUN apk add --no-cache github-cli nano jq openssh-client util-linux coreutils \
+ && wget -qO /usr/local/bin/mise "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-x64-musl" \
+ && chmod 0755 /usr/local/bin/mise \
+ && wget -qO /tmp/render.zip "https://github.com/render-oss/cli/releases/download/v${RENDER_CLI_VERSION}/cli_${RENDER_CLI_VERSION}_linux_amd64.zip" \
+ && unzip -o -q /tmp/render.zip -d /tmp/render \
+ && install -m 0755 /tmp/render/cli_v${RENDER_CLI_VERSION} /usr/local/bin/render \
+ && rm -rf /tmp/render /tmp/render.zip \
+ && gh --version && mise --version && render --version
+
+# rex-boot links the root filesystem to the disk, runs the optional private overlay
+# (REX_OVERLAY_REPO), then starts rex. Don't set a Render dockerCommand: it replaces the
+# ENTRYPOINT and skips rex-boot.
+COPY rootfs/ /
+RUN chmod 0755 /usr/local/bin/rex-boot
+
+# Persistent state: saved sessions, the embedded Tailscale node identity, tool configs and
+# the Claude Code version store. Mount a Render disk here so nothing is lost on a deploy.
+# REX_TAILSCALE_HOSTNAME defaults to the Render service name (rex-boot sets it).
+ENV REX_STATE_DIR=/data
 VOLUME /data
 
 # Remote access goes through rex's embedded Tailscale node, not a public port.
 # Set TS_AUTHKEY to enroll automatically; without it, a login URL is logged.
-ENTRYPOINT ["/sbin/tini", "--"]
+ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/rex-boot"]
 CMD ["sh", "-c", "exec rex server run --tailscale --tailscale-allow-tailnet-members --tailscale-hostname \"$REX_TAILSCALE_HOSTNAME\" --state-dir \"$REX_STATE_DIR\" --log-format json"]

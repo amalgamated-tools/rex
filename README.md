@@ -11,6 +11,7 @@ Run a [rex](https://www.superlogical.com/rex/docs/installation) server on [Rende
 - It runs `rex server run --tailscale`, so rex starts its own embedded Tailscale node. No `tailscaled` sidecar is needed.
 - On Render it is a **background worker**. Nothing listens on a public URL. Only devices on your tailnet can connect, and Tailscale tells rex who each caller is.
 - A persistent disk at `/data` stores the saved sessions and the Tailscale node identity. Redeploys and restarts come back as the same node with the same sessions.
+- Only `/data` survives a restart, so the entrypoint, [`rex-boot`](rootfs/usr/local/bin/rex-boot), links tool configs and logins there at every start. See [Persistence](#persistence).
 
 ### Why Tailscale and not a public port?
 
@@ -24,9 +25,22 @@ rex is a terminal multiplexer, so a connection to it is a shell. Over plain HTTP
    - **Reusable**, so the server can enroll again if the disk is ever lost. Use a one-time key if you would rather not keep a reusable secret around.
    - **Pre-approved**, if your tailnet requires device approval.
 2. **Turn on MagicDNS and HTTPS Certificates** in the Tailscale admin console under DNS. rex serves its API over HTTPS on the tailnet and needs a certificate.
-3. **Click "Deploy to Render"** above and paste the key when Render asks for `TS_AUTHKEY`.
+3. **Click "Deploy to Render"** above and paste the key when Render asks for `TS_AUTHKEY`. Leave `REX_OVERLAY_REPO` and `REX_OVERLAY_TOKEN` empty unless you use an [overlay](#private-overlay).
 
-The Blueprint uses the `starter` plan, because persistent disks need a paid instance type.
+The Blueprint creates `rex-va-1` in virginia on the `pro` plan with a 20 GB disk, plus a `rex-shared` env group that holds the settings every instance shares. Claude Code wants more memory than `starter` has, and the Claude Code version store alone takes about 1 GB of disk.
+
+### More instances
+
+Name instances `rex-<region>-<n>`. The service name is also the tailnet hostname. Create the next one with:
+
+```sh
+scripts/new-instance.sh --dry-run      # shows the name it would use, e.g. rex-va-2
+scripts/new-instance.sh                # --region, --plan, --disk and --name override the defaults
+```
+
+The script uses your `render login` (or `RENDER_API_KEY`). It creates the worker with a disk, links the `rex-shared` env group, and deploys. Every instance shares one `TS_AUTHKEY`, so make it reusable.
+
+To rename an instance, rename the Render service (or set `REX_TAILSCALE_HOSTNAME`) and restart it. rex sends the hostname at every start, so the node keeps its identity and only its name changes. This works unless someone renamed the node by hand in the Tailscale admin console. rex requests a new certificate for the new name, and you'll need to update the endpoint in `rex hosts`.
 
 If you leave `TS_AUTHKEY` empty, the service logs print a `https://login.tailscale.com/a/...` link. Open it to sign the node in yourself.
 
@@ -35,20 +49,20 @@ If you leave `TS_AUTHKEY` empty, the service logs print a `https://login.tailsca
 When the node is up, the logs show:
 
 ```
-tailnet https listener ready  url=https://rex-render.<your-tailnet>.ts.net
+tailnet https listener ready  url=https://rex-va-1.<your-tailnet>.ts.net
 ```
 
-Connect with the **full** MagicDNS name. The certificate is issued for that name only, so the short name `rex-render` fails TLS verification.
+Connect with the **full** MagicDNS name. The certificate is issued for that name only, so the short name `rex-va-1` fails TLS verification.
 
 ```sh
-rex -S rex-render.<your-tailnet>.ts.net ls
+rex -S rex-va-1.<your-tailnet>.ts.net ls
 ```
 
 Save it as a host so you can use a short label:
 
 ```sh
-rex hosts add render rex-render.<your-tailnet>.ts.net
-rex -S render new
+rex hosts add va-1 rex-va-1.<your-tailnet>.ts.net
+rex -S va-1 new
 ```
 
 ## Configuration
@@ -56,12 +70,44 @@ rex -S render new
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `TS_AUTHKEY` | *(none)* | Tailscale auth key used to enroll the node the first time. |
-| `REX_TAILSCALE_HOSTNAME` | `rex-render` | Device name on your tailnet. |
+| `REX_TAILSCALE_HOSTNAME` | the Render service name | Device name on your tailnet. |
+| `REX_OVERLAY_REPO` | *(none)* | Private repo (`owner/name` on GitHub, or any git URL) that `rex-boot` clones to `/data/overlay` and runs `boot.sh` from. See [Private overlay](#private-overlay). |
+| `REX_OVERLAY_TOKEN` | *(none)* | Read-only GitHub token for `REX_OVERLAY_REPO`. It is sent as an HTTP header and never written to disk. |
 | `REX_STATE_DIR` | `/data` | Where rex keeps sessions and the Tailscale state. Keep this on the disk. |
 
-The image includes [Claude Code](https://claude.com/claude-code). Run `claude` in a session and sign in once. Its config and login are kept in `/data/claude` (`CLAUDE_CONFIG_DIR`), so they survive redeploys.
+The image includes [Claude Code](https://claude.com/claude-code), `gh`, the Render CLI, `mise`, `nano` and `jq`. Run `claude`, `gh auth login` and `render login` once in a session. The logins are kept on the disk.
 
-To add tools to your sessions, such as git, an editor or language runtimes, add them to the `apk add` line in the `Dockerfile`.
+To add more tools, add them to the `apk add` line in the `Dockerfile`, install them with `mise`, or put binaries in `/data/bin` (it's on `PATH`).
+
+## Persistence
+
+`rex-boot` runs at every container start, before rex. It never stops rex from starting: a step that fails is logged and skipped.
+
+| On the root filesystem | Kept on the disk at |
+| --- | --- |
+| `~/.config/gh` | `/data/.config/gh` |
+| `~/.render` | `/data/.render` |
+| `~/.config/mise`, `~/.local/share/mise` | `/data/mise/config`, `/data/mise` |
+| `~/.copilot`, `~/.cache/copilot` | `/data/copilot/home`, `/data/copilot/cache` |
+| `~/.config/rex` | `/data/.config/rex` |
+| Claude Code versions (`~/.local/share/claude`) | `/data/opt/claude-code` |
+| Claude Code config and login | `/data/claude` (`CLAUDE_CONFIG_DIR`) |
+
+At every start, rex-boot moves the Claude Code version from the image into the store and points `~/.local/bin/claude` at the newest version there. That way `claude update` survives a redeploy. `/etc/profile.d/rex.sh` puts `~/.local/bin`, `/data/bin` and the mise shims on `PATH` for login shells.
+
+**Don't set a Docker command on the Render service.** A Render `dockerCommand` replaces the image's `ENTRYPOINT`, so rex-boot would not run.
+
+To run the link step again from inside a session, for example from a Claude Code `SessionStart` hook, run `rex-boot --links-only`. To pull and run the overlay as well, run `rex-boot --overlay`.
+
+### Private overlay
+
+Keep personal setup in a private repo, such as dotfiles, Claude Code settings and skills, or internal tools, and point `REX_OVERLAY_REPO` at it. At every start, rex-boot clones or fast-forwards it into `/data/overlay` and runs `/data/overlay/boot.sh`. The overlay runs:
+
+- with `REX_DATA` set to the disk path
+- with a 5-minute limit, so long jobs should run in the background
+- every time the container starts, so it must be safe to run again.
+
+If the pull fails, rex-boot keeps the last checkout. Use a fine-grained token that can only read that one repo.
 
 ## Updates
 
@@ -96,6 +142,6 @@ Things to know:
 ## Run locally
 
 ```sh
-docker build -t rex-render .
-docker run --rm -e TS_AUTHKEY=tskey-auth-... -v rex-data:/data rex-render
+docker build -t rex .
+docker run --rm -e TS_AUTHKEY=tskey-auth-... -e REX_TAILSCALE_HOSTNAME=rex-local -v rex-data:/data rex
 ```
