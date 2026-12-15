@@ -146,6 +146,13 @@ Things to know:
 - **The container runs as root**, so every shell you open in rex is a root shell inside the container.
 - **A redeploy stops running programs.** Saved sessions come back after a restart, but the processes inside them don't survive one.
 
+## Tests
+
+```sh
+tests/boot-test.sh          # builds the image and checks rex-boot in containers (needs Docker)
+tests/new-instance-test.sh  # checks scripts/new-instance.sh against a fake Render API (needs jq)
+```
+
 ## Run locally
 
 ```sh

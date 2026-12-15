@@ -71,7 +71,11 @@ git clone -q "$work/one" "$work/evil" && printf '#!/bin/sh\necho evil >> /data/o
   && git -C "$work/evil" -c user.name=t -c user.email=t@t commit -qam evil
 out=$(run -v "$ve:/data" -e REX_OVERLAY_REPO=/src/one "$img" sh -c '
   git -C /data/overlay remote add evil /src/evil && git -C /data/overlay fetch -q evil \
-    && git -C /data/overlay branch -q -u evil/main' 2>&1)
+    && git -C /data/overlay branch -q -u evil/main \
+    && git -C /data/overlay rev-parse --abbrev-ref --symbolic-full-name "@{upstream}"' 2>&1)
+setup_status=$?
+check "overlay fixture tracks evil/main before the next boot" \
+  '(( setup_status == 0 )) && [[ ${out##*$'"'"'\n'"'"'} == evil/main ]]'
 run -v "$ve:/data" -e REX_OVERLAY_REPO=/src/one "$img" true 2>/dev/null
 out=$(run -v "$ve:/data" "$img" sh -c 'tr "\n" " " </data/overlay-runs')
 check "pull uses origin even if the branch tracks another remote" '[[ $out == "one one " ]]'
