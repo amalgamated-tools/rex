@@ -19,7 +19,15 @@ mkrepo() { # DIR BOOT_SH_BODY
     && git -C "$1" -c user.name=t -c user.email=t@t commit -qm init
 }
 # Every container run is bounded, so a regression can't hang the suite.
-run() { timeout -k 5 120 docker run --rm -v "$work:/src:ro" "$@"; }
+# The fixtures under /src keep the host user's UID, but git runs as root in the image and
+# would reject them as "dubious ownership". Trust exactly those fixture repos (git checks
+# the .git dir when cloning from a local path), nothing else.
+fixtures=(stubborn one two evil)
+trust=(-e GIT_CONFIG_COUNT=${#fixtures[@]})
+for i in "${!fixtures[@]}"; do
+  trust+=(-e "GIT_CONFIG_KEY_$i=safe.directory" -e "GIT_CONFIG_VALUE_$i=/src/${fixtures[$i]}/.git")
+done
+run() { timeout -k 5 120 docker run --rm -v "$work:/src:ro" "${trust[@]}" "$@"; }
 
 # Links and the Claude Code version store.
 out=$(run -v "$va:/data" -e RENDER_SERVICE_NAME=rex-va-9 "$img" sh -lc \
