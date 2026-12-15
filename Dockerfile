@@ -38,9 +38,14 @@ RUN apk add --no-cache curl git libgcc libstdc++ ripgrep \
 ARG RENDER_CLI_VERSION=2.44.0
 ARG MISE_VERSION=2026.12.9
 RUN apk add --no-cache github-cli nano jq openssh-client util-linux coreutils \
- && wget -qO /usr/local/bin/mise "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-x64-musl" \
+ && case "$(apk --print-arch)" in \
+      x86_64) mise_arch=x64 cli_arch=amd64 ;; \
+      aarch64) mise_arch=arm64 cli_arch=arm64 ;; \
+      *) echo "unsupported architecture: $(apk --print-arch)" >&2; exit 1 ;; \
+    esac \
+ && wget -qO /usr/local/bin/mise "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-${mise_arch}-musl" \
  && chmod 0755 /usr/local/bin/mise \
- && wget -qO /tmp/render.zip "https://github.com/render-oss/cli/releases/download/v${RENDER_CLI_VERSION}/cli_${RENDER_CLI_VERSION}_linux_amd64.zip" \
+ && wget -qO /tmp/render.zip "https://github.com/render-oss/cli/releases/download/v${RENDER_CLI_VERSION}/cli_${RENDER_CLI_VERSION}_linux_${cli_arch}.zip" \
  && unzip -o -q /tmp/render.zip -d /tmp/render \
  && install -m 0755 /tmp/render/cli_v${RENDER_CLI_VERSION} /usr/local/bin/render \
  && rm -rf /tmp/render /tmp/render.zip \

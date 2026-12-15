@@ -30,8 +30,8 @@ echo "$method ${path%%\?*}" >> "$FAKE_LOG"
 [ "$path" = /services ] && [ "$method" = POST ] && printf '%s' "$body" > "$FAKE_LOG.body"
 fail() { echo "curl: (22) The requested URL returned error: 500" >&2; exit 22; }
 case "$method ${path%%\?*}" in
-  "GET /services") echo "${FAKE_SERVICES:-[]}" ;;
-  "GET /env-groups") echo '[{"id":"evg-1","name":"rex-shared"}]' ;;
+  "GET /services") [ "$FAKE_SCENARIO" = services-fail ] && fail; echo "${FAKE_SERVICES:-[]}" ;;
+  "GET /env-groups") [ "$FAKE_SCENARIO" = groups-fail ] && fail; echo '[{"id":"evg-1","name":"rex-shared"}]' ;;
   "POST /services") echo '{"service":{"id":"srv-1"},"deployId":"dep-0"}' ;;
   "POST /env-groups/evg-1/services/srv-1") [[ $FAKE_SCENARIO == link-fails* ]] && fail; echo '{}' ;;
   "POST /services/srv-1/suspend") [ "$FAKE_SCENARIO" = link-fails-suspend-fails ] && fail; echo '{}' ;;
@@ -83,6 +83,14 @@ check "failed suspend is reported" '(( status != 0 )) && [[ $out == *"suspending
 # Cancel loses the race (the first deploy already finished): keep going.
 ni cancel-fails
 check "failed cancel still deploys" '(( status == 0 )) && [[ $out == *"could not cancel"* && $out == *"started deploy dep-1"* ]]'
+
+# API failures during lookups are reported, not mistaken for "not found".
+ni groups-fail
+check "failed group lookup is reported" '(( status != 0 )) && [[ $out == *"could not look up env group"* && $calls != *POST* ]]'
+ni groups-fail --dry-run
+check "failed group lookup fails a dry run too" '(( status != 0 )) && [[ $out == *"could not look up env group"* ]]'
+ni services-fail --dry-run
+check "failed service listing is reported" '(( status != 0 )) && [[ $out == *"could not list services"* ]]'
 
 # Missing configuration.
 out=$(env -i PATH="$work/bin:$jqdir:/usr/bin:/bin" HOME="$work/none" RENDER_API_KEY=k sh "$script" --dry-run 2>&1)

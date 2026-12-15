@@ -71,7 +71,8 @@ esac
 # filter by ownerId.
 names= cursor=
 while :; do
-  page=$(api GET "/services?ownerId=$owner&limit=100${cursor:+&cursor=$cursor}")
+  page=$(api GET "/services?ownerId=$owner&limit=100${cursor:+&cursor=$cursor}") \
+    || die "could not list services in $owner"
   names="$names
 $(printf '%s' "$page" | jq -r '.[].service.name')"
   [ "$(printf '%s' "$page" | jq length)" -eq 100 ] || break
@@ -85,7 +86,10 @@ elif printf '%s\n' "$names" | grep -qx "$name"; then
   die "a service named $name already exists"
 fi
 
-group_id=$(api GET "/env-groups?ownerId=$owner&name=$group" | jq -r '.[0].envGroup.id // .[0].id // empty')
+# Fetch first, then parse: in a pipe, a failed request would look like "no such group".
+groups=$(api GET "/env-groups?ownerId=$owner&name=$group") \
+  || die "could not look up env group $group in $owner"
+group_id=$(printf '%s' "$groups" | jq -r '.[0].envGroup.id // .[0].id // empty')
 if [ -z "$group_id" ]; then
   [ -n "$dry" ] || die "env group $group not found in $owner; create it first (see README)"
   group_id="missing: create it before a real run"

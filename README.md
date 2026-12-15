@@ -29,6 +29,12 @@ rex is a terminal multiplexer, so a connection to it is a shell. Over plain HTTP
 
 The Blueprint creates `rex-va-1` in virginia on the `pro` plan with a 20 GB disk. Claude Code wants more memory than `starter` has, and the Claude Code version store alone takes about 1 GB of disk.
 
+### Upgrading a deploy from the old Blueprint
+
+The old Blueprint named the service `rex`, used the default region, the `starter` plan and a 1 GB disk. This Blueprint names it `rex-va-1`, in virginia. A Blueprint treats a new name as a new service, and Render can't move a service or its disk to another region. So when a synced Blueprint picks up this change, it creates a separate `rex-va-1` with an empty disk. The old worker keeps running, and its sessions and Tailscale identity don't move over.
+
+To keep the old worker, turn off auto-sync for its Blueprint (or delete the Blueprint but keep the service) before you pull in this change. It still benefits from the new image after a redeploy: it is just named `rex`. To adopt the new name, rename the Render service, then restart it; see renaming below. To replace it instead, delete the old service and its Blueprint, then deploy this one or run `scripts/new-instance.sh`. The new node enrolls again with `TS_AUTHKEY`.
+
 ### More instances
 
 Name instances `rex-<region>-<n>`. The service name is also the tailnet hostname.

@@ -87,6 +87,27 @@ out=$(run --entrypoint sh -e REX_OVERLAY_REPO=http://127.0.0.1:8080/x.git -e REX
 check "the overlay token is not sent over http" \
   '[[ $out == *"--- request:"*"GET /x.git/"* && $out != *Authorization* && $out == *"not sending REX_OVERLAY_TOKEN"* ]]'
 
+# A url.*.insteadOf rewrite to http can't carry the token there either.
+out=$(timeout -k 5 60 docker run --rm --entrypoint sh -e REX_OVERLAY_REPO=https://example.invalid/x.git \
+  -e REX_OVERLAY_TOKEN=s3cret-token -e GIT_CONFIG_COUNT=1 \
+  -e GIT_CONFIG_KEY_0=url.http://127.0.0.1:8080/.insteadOf -e GIT_CONFIG_VALUE_0=https://example.invalid/ \
+  "$img" -c '(nc -l -p 8080 > /tmp/req &); sleep 1
+    timeout 20 rex-boot true; sleep 1; echo "--- request:"; cat /tmp/req' 2>&1)
+check "an insteadOf rewrite to http gets no token" '[[ $out == *"--- request:"* && $out != *Authorization* ]]'
+
+# The scoped header is still sent to the configured https URL (seen in git's curl trace).
+out=$(timeout -k 5 60 docker run --rm --entrypoint sh -e REX_OVERLAY_REPO=https://github.com/octocat/Hello-World.git \
+  -e REX_OVERLAY_TOKEN=dummy -e GIT_TRACE_CURL=/tmp/trace -e GIT_TRACE_REDACT=0 "$img" -c '
+    timeout 60 rex-boot true 2>/dev/null; grep -c "Authorization: Basic $(printf x-access-token:dummy | base64)" /tmp/trace')
+check "the token header is sent to the configured https URL" '[[ ${out##*$'"'"'\n'"'"'} -ge 1 ]]'
+
+# An scp-style remote is used as given, over ssh, and gets no token.
+out=$(run --entrypoint sh -e REX_OVERLAY_REPO=git@example.com:owner/repo.git -e REX_OVERLAY_TOKEN=s3cret-token \
+  -e GIT_SSH_COMMAND='sh -c "echo \"\$*\" > /tmp/ssh-args; exit 1" ssh' "$img" -c '
+    rex-boot true; cat /tmp/ssh-args' 2>&1)
+check "an scp-style remote is cloned as given, without the token" \
+  '[[ $out == *"git@example.com"*"owner/repo.git"* && $out == *"not sending REX_OVERLAY_TOKEN"* ]]'
+
 # REX_REQUIRE_AUTHKEY gate: waits with no key and no identity; runs once a key is set.
 out=$(timeout 15 docker run --rm -v "$va:/data" -e REX_REQUIRE_AUTHKEY=1 "$img" sh -c 'echo started' 2>&1)
 check "gate waits without TS_AUTHKEY" '[[ $out != *started* && $out == *"waiting for a deploy"* ]]'

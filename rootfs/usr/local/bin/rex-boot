@@ -107,7 +107,9 @@ run_overlay() {
   [ -n "$REX_OVERLAY_REPO" ] || return 0
   dir=$DATA/overlay
   case $REX_OVERLAY_REPO in
-    *://*|/*) url=$REX_OVERLAY_REPO ;;
+    # A URL, a path, or an scp-style remote (git@host:owner/repo.git) is used as given;
+    # only a bare owner/name means GitHub.
+    *://*|/*|*:*) url=$REX_OVERLAY_REPO ;;
     *) url=https://github.com/$REX_OVERLAY_REPO.git ;;
   esac
   set --
@@ -115,7 +117,11 @@ run_overlay() {
     case $url in
       https://*)
         auth=$(printf 'x-access-token:%s' "$REX_OVERLAY_TOKEN" | base64 | tr -d '\n')
-        set -- -c "http.extraHeader=Authorization: Basic $auth"
+        # Scope the header to this exact URL, allow only https, and don't follow
+        # redirects, so neither a url.*.insteadOf rewrite nor a redirect can carry the
+        # token somewhere else.
+        set -- -c protocol.allow=never -c protocol.https.allow=always \
+          -c http.followRedirects=false -c "http.$url.extraHeader=Authorization: Basic $auth"
         ;;
       *) log "REX_OVERLAY_REPO is not https; not sending REX_OVERLAY_TOKEN to it" ;;
     esac
