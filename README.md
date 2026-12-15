@@ -33,6 +33,8 @@ The Blueprint creates `rex-va-1` in virginia on the `pro` plan with a 20 GB disk
 
 The old Blueprint named the service `rex`, used the default region, the `starter` plan and a 1 GB disk. This Blueprint names it `rex-va-1`, in virginia. A Blueprint treats a new name as a new service, and Render can't move a service or its disk to another region. So when a synced Blueprint picks up this change, it creates a separate `rex-va-1` with an empty disk. The old worker keeps running, and its sessions and Tailscale identity don't move over.
 
+The old Blueprint set `REX_TAILSCALE_HOSTNAME=rex-render` on the service. That setting stays, so an existing worker keeps its tailnet name. A local `docker run` that never set the variable is the exception: it now comes up as `rex` instead of `rex-render`, so pass `-e REX_TAILSCALE_HOSTNAME=rex-render` to keep the old name.
+
 To keep the old worker, turn off auto-sync for its Blueprint (or delete the Blueprint but keep the service) before you pull in this change. It still benefits from the new image after a redeploy: it is just named `rex`. To adopt the new name, rename the Render service, then restart it; see renaming below. To replace it instead, delete the old service and its Blueprint, then deploy this one or run `scripts/new-instance.sh`. The new node enrolls again with `TS_AUTHKEY`.
 
 ### More instances
@@ -84,7 +86,7 @@ rex -S va-1 new
 | `TS_AUTHKEY` | *(none)* | Tailscale auth key used to enroll the node the first time. |
 | `REX_TAILSCALE_HOSTNAME` | the Render service name | Device name on your tailnet. |
 | `REX_OVERLAY_REPO` | *(none)* | Private repo (`owner/name` on GitHub, or any git URL) that `rex-boot` clones to `/data/overlay` and runs `boot.sh` from. See [Private overlay](#private-overlay). |
-| `REX_OVERLAY_TOKEN` | *(none)* | Read-only GitHub token for `REX_OVERLAY_REPO`. It is sent as an HTTP header, only to `https://` URLs, and never written to disk. |
+| `REX_OVERLAY_TOKEN` | *(none)* | Read-only GitHub token for `REX_OVERLAY_REPO`. It is sent as an HTTP header, only to `https://` URLs, and never written to disk. rex-boot removes it from the environment, so the overlay and rex sessions don't see it. |
 | `REX_REQUIRE_AUTHKEY` | *(none)* | When `1`, a node with no saved identity waits for `TS_AUTHKEY` instead of starting. `scripts/new-instance.sh` sets it. |
 | `REX_STATE_DIR` | `/data` | Where rex keeps sessions and the Tailscale state. Keep this on the disk. |
 
@@ -156,6 +158,7 @@ Things to know:
 
 ```sh
 tests/boot-test.sh          # builds the image and checks rex-boot in containers (needs Docker)
+                            # REX_TEST_NETWORK=1 adds a check that needs github.com
 tests/new-instance-test.sh  # checks scripts/new-instance.sh against a fake Render API (needs jq)
 ```
 

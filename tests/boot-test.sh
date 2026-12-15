@@ -11,7 +11,7 @@ cleanup() { rm -rf "$work"; [ ${#vols[@]} -eq 0 ] || docker volume rm -f "${vols
 trap cleanup EXIT
 # Runs in this shell (not a $(...) subshell) so vols, and with it the cleanup, sees every volume.
 newvol() { local v; v=$(docker volume create) || exit 1; vols+=("$v"); printf -v "$1" '%s' "$v"; }
-newvol va; newvol vb; newvol vc; newvol vd; newvol ve
+newvol va; newvol vb; newvol vc; newvol vd; newvol ve; newvol vf
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
 mkrepo() { # DIR BOOT_SH_BODY
   mkdir -p "$1" && printf '#!/bin/sh\n%s\n' "$2" > "$1/boot.sh" && chmod +x "$1/boot.sh"
@@ -22,7 +22,7 @@ mkrepo() { # DIR BOOT_SH_BODY
 # The fixtures under /src keep the host user's UID, but git runs as root in the image and
 # would reject them as "dubious ownership". Trust exactly those fixture repos (git checks
 # the .git dir when cloning from a local path), nothing else.
-fixtures=(stubborn one two evil)
+fixtures=(stubborn one two evil envdump)
 trust=(-e GIT_CONFIG_COUNT=${#fixtures[@]})
 for i in "${!fixtures[@]}"; do
   trust+=(-e "GIT_CONFIG_KEY_$i=safe.directory" -e "GIT_CONFIG_VALUE_$i=/src/${fixtures[$i]}/.git")
@@ -91,15 +91,30 @@ check "the overlay token is not sent over http" \
 out=$(timeout -k 5 60 docker run --rm --entrypoint sh -e REX_OVERLAY_REPO=https://example.invalid/x.git \
   -e REX_OVERLAY_TOKEN=s3cret-token -e GIT_CONFIG_COUNT=1 \
   -e GIT_CONFIG_KEY_0=url.http://127.0.0.1:8080/.insteadOf -e GIT_CONFIG_VALUE_0=https://example.invalid/ \
-  "$img" -c '(nc -l -p 8080 > /tmp/req &); sleep 1
-    timeout 20 rex-boot true; sleep 1; echo "--- request:"; cat /tmp/req' 2>&1)
-check "an insteadOf rewrite to http gets no token" '[[ $out == *"--- request:"* && $out != *Authorization* ]]'
+  "$img" -c ': > /tmp/req; (nc -l -p 8080 > /tmp/req &); sleep 1
+    timeout 20 rex-boot sh -c "echo forwarded-ran"; sleep 1; echo "request-bytes=$(wc -c < /tmp/req)"' 2>&1)
+# Not vacuous: git must have refused the rewritten http transport, the forwarded command
+# must have run, and the listener must have received nothing at all.
+check "an insteadOf rewrite to http is refused and gets nothing" \
+  '[[ $out == *"transport '"'"'http'"'"' not allowed"* && $out == *forwarded-ran* && $out == *request-bytes=0* ]]'
 
 # The scoped header is still sent to the configured https URL (seen in git's curl trace).
+# This one needs github.com, so it only runs with REX_TEST_NETWORK=1.
+if [ "${REX_TEST_NETWORK:-}" = 1 ]; then
 out=$(timeout -k 5 60 docker run --rm --entrypoint sh -e REX_OVERLAY_REPO=https://github.com/octocat/Hello-World.git \
   -e REX_OVERLAY_TOKEN=dummy -e GIT_TRACE_CURL=/tmp/trace -e GIT_TRACE_REDACT=0 "$img" -c '
     timeout 60 rex-boot true 2>/dev/null; grep -c "Authorization: Basic $(printf x-access-token:dummy | base64)" /tmp/trace')
 check "the token header is sent to the configured https URL" '[[ ${out##*$'"'"'\n'"'"'} -ge 1 ]]'
+else
+  echo "skip the token header is sent to the configured https URL (set REX_TEST_NETWORK=1)"
+fi
+
+# The token is gone from the environment: neither boot.sh nor the forwarded command see it.
+mkrepo "$work/envdump" 'echo "overlay-token=${REX_OVERLAY_TOKEN:-unset}" > /data/overlay-env'
+out=$(run -v "$vc:/data" -e REX_OVERLAY_REPO=/src/envdump -e REX_OVERLAY_TOKEN=s3cret-token "$img" \
+  sh -c 'cat /data/overlay-env; echo "command-token=${REX_OVERLAY_TOKEN:-unset}"' 2>/dev/null)
+check "boot.sh and the command never see the overlay token" \
+  '[[ $out == *overlay-token=unset* && $out == *command-token=unset* && $out != *s3cret* ]]'
 
 # An scp-style remote is used as given, over ssh, and gets no token.
 out=$(run --entrypoint sh -e REX_OVERLAY_REPO=git@example.com:owner/repo.git -e REX_OVERLAY_TOKEN=s3cret-token \
@@ -107,6 +122,17 @@ out=$(run --entrypoint sh -e REX_OVERLAY_REPO=git@example.com:owner/repo.git -e 
     rex-boot true; cat /tmp/ssh-args' 2>&1)
 check "an scp-style remote is cloned as given, without the token" \
   '[[ $out == *"git@example.com"*"owner/repo.git"* && $out == *"not sending REX_OVERLAY_TOKEN"* ]]'
+
+# Moving things aside never deletes them: files in a stray overlay dir survive in a new
+# overlay.old.* dir, and pre-existing overlay.old and overlay.tmp siblings are untouched.
+out=$(run -v "$vf:/data" -e REX_OVERLAY_REPO=/src/one --entrypoint sh "$img" -c '
+  mkdir -p /data/overlay /data/overlay.old /data/overlay.tmp
+  echo keep > /data/overlay/keep.txt; echo a > /data/overlay.old/precious; echo b > /data/overlay.tmp/precious
+  rex-boot true 2>/dev/null
+  cat /data/overlay.old.*/keep.txt /data/overlay.old/precious /data/overlay.tmp/precious
+  git -C /data/overlay remote get-url origin; ls -d /data/overlay.tmp.* 2>/dev/null | wc -l')
+check "moving aside keeps files and leaves unrelated siblings alone" \
+  '[[ $out == $'"'"'keep\na\nb\n/src/one\n0'"'"' ]]'
 
 # REX_REQUIRE_AUTHKEY gate: waits with no key and no identity; runs once a key is set.
 out=$(timeout 15 docker run --rm -v "$va:/data" -e REX_REQUIRE_AUTHKEY=1 "$img" sh -c 'echo started' 2>&1)

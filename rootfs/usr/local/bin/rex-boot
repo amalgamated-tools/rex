@@ -103,6 +103,8 @@ EOF
 # Clone or fast-forward the private overlay repo and run its boot.sh.
 # REX_OVERLAY_REPO is owner/name on GitHub, or any git URL or path. REX_OVERLAY_TOKEN, if
 # set, is sent as an HTTP header only to https:// URLs, and never written to disk.
+# It is taken out of the environment at startup (see below), so boot.sh and rex sessions
+# never see it.
 run_overlay() {
   [ -n "$REX_OVERLAY_REPO" ] || return 0
   dir=$DATA/overlay
@@ -113,10 +115,10 @@ run_overlay() {
     *) url=https://github.com/$REX_OVERLAY_REPO.git ;;
   esac
   set --
-  if [ -n "$REX_OVERLAY_TOKEN" ]; then
+  if [ -n "$overlay_token" ]; then
     case $url in
       https://*)
-        auth=$(printf 'x-access-token:%s' "$REX_OVERLAY_TOKEN" | base64 | tr -d '\n')
+        auth=$(printf 'x-access-token:%s' "$overlay_token" | base64 | tr -d '\n')
         # Scope the header to this exact URL, allow only https, and don't follow
         # redirects, so neither a url.*.insteadOf rewrite nor a redirect can carry the
         # token somewhere else.
@@ -131,13 +133,14 @@ run_overlay() {
   # Only a git checkout of this exact repo is pulled and run. Anything else at $dir (a
   # checkout of another repo after REX_OVERLAY_REPO changed, or a stray directory) is
   # moved aside: pulling it would send the token to the old remote and run its boot.sh.
+  # It goes to a new $dir.old.* path and is kept, so nothing in it is ever deleted.
   if { [ -e "$dir" ] || [ -L "$dir" ]; } && ! { [ -d "$dir/.git" ] \
        && [ "$(git -C "$dir" remote get-url origin 2>/dev/null)" = "$url" ]; }; then
-    log "$dir is not a checkout of $REX_OVERLAY_REPO; moving it aside"
-    if ! rm -rf "$dir.old" || ! mv -T "$dir" "$dir.old"; then
+    aside=$(mktemp -d "$dir.old.XXXXXX") && rmdir "$aside" && mv -T "$dir" "$aside" || {
       log "could not move $dir aside; not running an overlay"
       return 0
-    fi
+    }
+    log "$dir was not a checkout of $REX_OVERLAY_REPO; moved it to $aside"
   fi
   if [ -d "$dir/.git" ]; then
     # Name origin and its HEAD explicitly: a bare pull would follow whatever remote the
@@ -145,17 +148,19 @@ run_overlay() {
     timeout -k 10 60 git "$@" -C "$dir" pull -q --ff-only origin HEAD </dev/null \
       || log "overlay pull failed; using the existing checkout"
   else
-    rm -rf "$dir.tmp"
-    if timeout -k 10 120 git "$@" clone -q "$url" "$dir.tmp" </dev/null; then
+    # Clone into a staging dir that only this run created, so cleanup can't touch
+    # anything else.
+    stage=$(mktemp -d "$dir.tmp.XXXXXX") || { log "could not create a staging dir"; return 0; }
+    if timeout -k 10 120 git "$@" clone -q "$url" "$stage/repo" </dev/null; then
       # -T: never move the clone *into* an existing $dir.
-      if [ -e "$dir" ] || [ -L "$dir" ] || ! mv -T "$dir.tmp" "$dir"; then
-        rm -rf "$dir.tmp"
+      if [ -e "$dir" ] || [ -L "$dir" ] || ! mv -T "$stage/repo" "$dir"; then
+        rm -rf "$stage"
         log "could not install the overlay checkout; not running an overlay"
         return 0
       fi
-      rm -rf "$dir.old"
+      rm -rf "$stage"
     else
-      rm -rf "$dir.tmp"
+      rm -rf "$stage"
       log "overlay clone of $REX_OVERLAY_REPO failed; not running an overlay"
       return 0
     fi
@@ -177,6 +182,11 @@ authkey_gate() {
   log "REX_REQUIRE_AUTHKEY=1 but TS_AUTHKEY is empty and no node identity is saved; waiting for a deploy with TS_AUTHKEY"
   exec sleep infinity
 }
+
+# Only git needs the overlay token. Keep it in a shell variable and drop it from the
+# environment, so neither the overlay's boot.sh nor rex (and its shells) inherit it.
+overlay_token=${REX_OVERLAY_TOKEN:-}
+unset REX_OVERLAY_TOKEN
 
 case $1 in
   --links-only)
