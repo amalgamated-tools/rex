@@ -86,7 +86,7 @@ rex -S va-1 new
 | `TS_AUTHKEY` | *(none)* | Tailscale auth key used to enroll the node the first time. |
 | `REX_TAILSCALE_HOSTNAME` | the Render service name | Device name on your tailnet. |
 | `REX_OVERLAY_REPO` | *(none)* | Private repo (`owner/name` on GitHub, or any git URL) that `rex-boot` clones to `/data/overlay` and runs `boot.sh` from. See [Private overlay](#private-overlay). |
-| `REX_OVERLAY_TOKEN` | *(none)* | Read-only GitHub token for `REX_OVERLAY_REPO`. It is sent as an HTTP header, only to `https://` URLs, and never written to disk. rex-boot removes it from the environment, so the overlay and rex sessions don't see it. |
+| `REX_OVERLAY_TOKEN` | *(none)* | Read-only GitHub token for `REX_OVERLAY_REPO`. It is sent as an HTTP header, only to `https://` URLs, and never written to disk. rex-boot removes it from the environment that the overlay and rex sessions inherit. That limits accidental exposure, but it doesn't make the token secret from them: everything in the container runs as root, and root can still read it in `/proc/1/environ`. Use a read-only token scoped to the overlay repo. |
 | `REX_REQUIRE_AUTHKEY` | *(none)* | When `1`, a node with no saved identity waits for `TS_AUTHKEY` instead of starting. `scripts/new-instance.sh` sets it. |
 | `REX_STATE_DIR` | `/data` | Where rex keeps sessions and the Tailscale state. Keep this on the disk. |
 

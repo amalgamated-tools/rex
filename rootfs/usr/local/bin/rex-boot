@@ -108,7 +108,8 @@ EOF
 # REX_OVERLAY_REPO is owner/name on GitHub, or any git URL or path. REX_OVERLAY_TOKEN, if
 # set, is sent as an HTTP header only to https:// URLs, and never written to disk.
 # It is taken out of the environment at startup (see below), so boot.sh and rex sessions
-# never see it.
+# don't inherit it. Root can still read it in /proc/1/environ: this limits accidental
+# exposure, it doesn't hide the token.
 run_overlay() {
   [ -n "$REX_OVERLAY_REPO" ] || return 0
   dir=$DATA/overlay
@@ -192,6 +193,7 @@ authkey_gate() {
 
 # Only git needs the overlay token. Keep it in a shell variable and drop it from the
 # environment, so neither the overlay's boot.sh nor rex (and its shells) inherit it.
+# (Render sets it on the container's first process, so /proc/1/environ still has it.)
 overlay_token=${REX_OVERLAY_TOKEN:-}
 unset REX_OVERLAY_TOKEN
 
