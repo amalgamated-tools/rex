@@ -40,4 +40,4 @@ VOLUME /data
 # Remote access goes through rex's embedded Tailscale node, not a public port.
 # Set TS_AUTHKEY to enroll automatically; without it, a login URL is logged.
 ENTRYPOINT ["/sbin/tini", "--"]
-CMD ["sh", "-c", "exec rex server run --tailscale --tailscale-hostname \"$REX_TAILSCALE_HOSTNAME\" --state-dir \"$REX_STATE_DIR\" --log-format json"]
+CMD ["sh", "-c", "exec rex server run --tailscale --tailscale-allow-tailnet-members --tailscale-hostname \"$REX_TAILSCALE_HOSTNAME\" --state-dir \"$REX_STATE_DIR\" --log-format json"]

@@ -20,7 +20,7 @@ rex is a terminal multiplexer, so a connection to it is a shell. Over plain HTTP
 
 1. **Create a Tailscale auth key** in the Tailscale admin console under Settings → Keys. Recommended settings:
    - **Not ephemeral.** An ephemeral node is deleted soon after it goes offline, and that happens on every deploy. The identity saved on the disk would then point at a deleted node.
-   - **Tagged**, for example `tag:rex`. Tagged nodes have key expiry turned off, and tags let you limit who can reach rex with ACLs.
+   - **Tagged**, for example `tag:rex`. Tagged nodes have key expiry turned off, and tags let you limit who can reach rex with ACLs. A tagged node has no owner, so the image runs rex with `--tailscale-allow-tailnet-members`: **any tailnet member your ACLs allow to reach the node gets a root shell.** Write an ACL that limits `tag:rex` to the people who should have it.
    - **Reusable**, so the server can enroll again if the disk is ever lost. Use a one-time key if you would rather not keep a reusable secret around.
    - **Pre-approved**, if your tailnet requires device approval.
 2. **Turn on MagicDNS and HTTPS Certificates** in the Tailscale admin console under DNS. rex serves its API over HTTPS on the tailnet and needs a certificate.
@@ -88,7 +88,8 @@ Things to know:
 ## Notes and troubleshooting
 
 - **`Authkey is set; but state is NoState. Ignoring authkey`** is normal after the first deploy. rex found the saved identity on the disk and reused it. Set `TSNET_FORCE_LOGIN=1` only when you want to enroll a new node on purpose.
-- **`tailnet https certificate request failed ... status: invalid`** can happen on a brand-new node while its DNS name is still settling. Check that HTTPS Certificates is on, then restart the service once. Don't restart over and over: Let's Encrypt limits how many certificates one hostname can get per week.
+- **`tailnet https certificate request failed ... status: invalid`** or **`... NXDOMAIN looking up TXT for _acme-challenge...`** can happen on a brand-new node while its DNS name is still settling. Check that HTTPS Certificates is on, then restart the service once. Don't restart over and over: Let's Encrypt limits how many certificates one hostname can get per week.
+- **`owner-only access admits nobody because a tagged node has no owner`**, followed by `403` responses, means rex is running without `--tailscale-allow-tailnet-members`. The `Dockerfile` passes that flag. Keep it if you change the `CMD`.
 - **The container runs as root**, so every shell you open in rex is a root shell inside the container.
 - **A redeploy stops running programs.** Saved sessions come back after a restart, but the processes inside them don't survive one.
 
