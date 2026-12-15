@@ -8,7 +8,7 @@ ARG REX_CHANNEL=snapshot
 ARG REX_VERSION=1.0.2_alpha3133-r0
 # Name of the key that signs the apk packages. apk only trusts a signature when the key is
 # saved under exactly this name. The workflow checks it against APK_KEY_NAME in install.sh.
-ARG REX_APK_KEY=hello@superlogical.com-33cd23a8.rsa.pub
+ARG REX_APK_KEY="hello@superlogical.com-33cd23a8.rsa.pub"
 
 # Install rex from the superlogical apk repo, plus tini to reap orphaned child processes
 # (rex spawns shells) and a few basics for interactive use.
