@@ -119,7 +119,8 @@ echo "created $id"
 # the race to cancel it is harmless. If linking fails, suspend the worker so it can't run
 # half-configured.
 if ! api POST "/env-groups/$group_id/services/$id" '{}' >/dev/null; then
-  api POST "/services/$id/suspend" '{}' >/dev/null 2>&1 || true
+  api POST "/services/$id/suspend" '{}' >/dev/null \
+    || die "linking $group failed, and suspending $id failed too; suspend or delete it in the Render Dashboard"
   die "linking $group failed; suspended $id (fix it, then link the group and resume)"
 fi
 if [ -n "$first" ]; then

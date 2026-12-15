@@ -1,54 +1,98 @@
 #!/bin/bash
 # Docker-based checks for rex-boot. Run from the repo root on a machine with Docker:
 #   tests/boot-test.sh
-# Builds the image, then runs it against throwaway volumes and fake overlay repos.
+# Builds the image, then runs it against volumes created (and removed) by this run only,
+# and against fake overlay repos.
 set -u
-img=rex-boot-test fails=0
+img=rex-boot-test fails=0 vols=()
 docker build -q -t "$img" . >/dev/null || { echo "build failed"; exit 1; }
-work=$(mktemp -d); trap 'rm -rf "$work"; docker volume rm -f rbt-a rbt-b >/dev/null 2>&1' EXIT
+work=$(mktemp -d)
+cleanup() { rm -rf "$work"; [ ${#vols[@]} -eq 0 ] || docker volume rm -f "${vols[@]}" >/dev/null 2>&1; }
+trap cleanup EXIT
+newvol() { local v; v=$(docker volume create) || exit 1; vols+=("$v"); echo "$v"; }
+va=$(newvol) vb=$(newvol) vc=$(newvol) vd=$(newvol)
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
 mkrepo() { # DIR BOOT_SH_BODY
   mkdir -p "$1" && printf '#!/bin/sh\n%s\n' "$2" > "$1/boot.sh" && chmod +x "$1/boot.sh"
   git -C "$1" init -q -b main && git -C "$1" add -A \
     && git -C "$1" -c user.name=t -c user.email=t@t commit -qm init
 }
-run() { docker run --rm -v "$work:/src:ro" "$@"; }
+# Every container run is bounded, so a regression can't hang the suite.
+run() { timeout -k 5 120 docker run --rm -v "$work:/src:ro" "$@"; }
 
 # Links and the Claude Code version store.
-out=$(run -v rbt-a:/data -e RENDER_SERVICE_NAME=rex-va-9 "$img" sh -lc \
+out=$(run -v "$va:/data" -e RENDER_SERVICE_NAME=rex-va-9 "$img" sh -lc \
   'echo "host=$REX_TAILSCALE_HOSTNAME"; readlink ~/.config/gh; claude --version')
 check "hostname defaults to the service name" '[[ $out == *host=rex-va-9* ]]'
 check "gh config links to the disk" '[[ $out == */data/.config/gh* ]]'
 check "claude runs from the store" '[[ $out == *"(Claude Code)"* ]]'
 
-# Overlay that ignores SIGTERM: the hard deadline still lets the command run.
+# Overlay that ignores SIGTERM: it runs, and the hard deadline still lets the command run.
+# The entrypoint is bypassed so the overlay limit can be shortened to 3s (+2s kill grace).
 mkrepo "$work/stubborn" "trap '' TERM; echo ran > /data/stubborn-ran; sleep 1000"
 start=$(date +%s)
-out=$(run -v rbt-b:/data -e REX_OVERLAY_REPO=/src/stubborn --entrypoint sh "$img" \
-  -c 'sed -i "s/timeout -k 10 300 /timeout -k 2 3 /" /usr/local/bin/rex-boot; rex-boot sh -c "echo cmd-ran"' 2>&1)
-check "SIGTERM-ignoring overlay can't block the command" '[[ $out == *cmd-ran* ]] && (( $(date +%s) - start < 60 ))'
+out=$(run -v "$vb:/data" -e REX_OVERLAY_REPO=/src/stubborn --entrypoint sh "$img" -c '
+  sed -i "s/timeout -k 10 300 /timeout -k 2 3 /" /usr/local/bin/rex-boot
+  rex-boot sh -c "cat /data/stubborn-ran && echo cmd-ran"' 2>&1)
+check "SIGTERM-ignoring overlay runs but can't block the command" \
+  '[[ $out == *ran*cmd-ran* ]] && (( $(date +%s) - start < 60 ))'
 
 # Changing REX_OVERLAY_REPO replaces the checkout and never runs the old boot.sh.
 mkrepo "$work/one" 'echo one >> /data/overlay-runs'
 mkrepo "$work/two" 'echo two >> /data/overlay-runs'
-run -v rbt-b:/data -e REX_OVERLAY_REPO=/src/one "$img" true 2>/dev/null
-run -v rbt-b:/data -e REX_OVERLAY_REPO=/src/two "$img" true 2>/dev/null
-run -v rbt-b:/data -e REX_OVERLAY_REPO=/src/missing "$img" true 2>/dev/null
-out=$(run -v rbt-b:/data "$img" sh -c 'tr "\n" " " </data/overlay-runs; ls -d /data/overlay 2>&1')
+run -v "$vb:/data" -e REX_OVERLAY_REPO=/src/one "$img" true 2>/dev/null
+run -v "$vb:/data" -e REX_OVERLAY_REPO=/src/two "$img" true 2>/dev/null
+run -v "$vb:/data" -e REX_OVERLAY_REPO=/src/missing "$img" true 2>/dev/null
+out=$(run -v "$vb:/data" "$img" sh -c 'tr "\n" " " </data/overlay-runs; ls -d /data/overlay 2>&1')
 check "a changed overlay repo replaces the checkout and runs the new one" '[[ $out == "one two "* ]]'
 check "a failed clone of a new repo runs no overlay" '[[ $out == *"No such file"* ]]'
 
+# A stray non-git /data/overlay is moved aside, not run, and the clone isn't nested in it.
+out=$(run -v "$vc:/data" -e REX_OVERLAY_REPO=/src/one --entrypoint sh "$img" -c '
+  mkdir -p /data/overlay && printf "#!/bin/sh\necho stray >> /data/overlay-runs\n" > /data/overlay/boot.sh
+  chmod +x /data/overlay/boot.sh
+  rex-boot true 2>/dev/null
+  cat /data/overlay-runs; git -C /data/overlay remote get-url origin')
+check "a stray overlay dir is not run, and the configured repo is cloned and runs" \
+  '[[ $out == $'"'"'one\n/src/one'"'"' ]]'
+
 # REX_REQUIRE_AUTHKEY gate: waits with no key and no identity; runs once a key is set.
-out=$(timeout 15 docker run --rm -v rbt-a:/data -e REX_REQUIRE_AUTHKEY=1 "$img" sh -c 'echo started' 2>&1)
+out=$(timeout 15 docker run --rm -v "$va:/data" -e REX_REQUIRE_AUTHKEY=1 "$img" sh -c 'echo started' 2>&1)
 check "gate waits without TS_AUTHKEY" '[[ $out != *started* && $out == *"waiting for a deploy"* ]]'
-out=$(run -v rbt-a:/data -e REX_REQUIRE_AUTHKEY=1 -e TS_AUTHKEY=x "$img" sh -c 'echo started')
+out=$(run -v "$va:/data" -e REX_REQUIRE_AUTHKEY=1 -e TS_AUTHKEY=x "$img" sh -c 'echo started')
 check "gate opens with TS_AUTHKEY" '[[ $out == *started* ]]'
 
-# Claude link: if adopting the image's version fails, keep the working link.
-out=$(run -v rbt-a:/data "$img" sh -c '
-  touch /data/opt/claude-code/versions/999.0.0   # newer, but not executable
+# Claude link: a non-executable newest version in the store is skipped.
+out=$(run -v "$va:/data" "$img" sh -c '
+  touch /data/opt/claude-code/versions/999.0.0
   rex-boot --links-only 2>/dev/null; claude --version' 2>&1)
 check "claude link skips a non-executable newest version" '[[ $out == *"(Claude Code)"* ]]'
+
+# Failed adoption on a fresh disk: a directory sits where the image's version file must go,
+# and the store also holds a newer runnable version. The image's directory and a working
+# claude must survive.
+out=$(run -v "$vd:/data" --entrypoint sh "$img" -c '
+  v=$(ls /root/.local/share/claude/versions)
+  mkdir -p "/data/opt/claude-code/versions/$v"
+  printf "#!/bin/sh\necho fake\n" > /data/opt/claude-code/versions/999.0.0
+  chmod +x /data/opt/claude-code/versions/999.0.0
+  rex-boot --links-only 2>/dev/null
+  [ -d /root/.local/share/claude ] && [ ! -L /root/.local/share/claude ] && echo image-dir-kept
+  claude --version')
+check "failed adoption keeps the image's claude" \
+  '[[ $out == *image-dir-kept* && $out == *"(Claude Code)"* ]]'
+
+# Same bytes in the store but no exec bit: copied again, and claude still works.
+out=$(run -v "$vd:/data" --entrypoint sh "$img" -c '
+  rm -rf /data/opt/claude-code; v=$(ls /root/.local/share/claude/versions)
+  mkdir -p /data/opt/claude-code/versions
+  cp "/root/.local/share/claude/versions/$v" "/data/opt/claude-code/versions/$v"
+  chmod -x "/data/opt/claude-code/versions/$v"
+  rex-boot --links-only 2>/dev/null
+  [ -x "/data/opt/claude-code/versions/$v" ] && echo store-exec
+  claude --version')
+check "a stored copy without the exec bit is replaced" \
+  '[[ $out == *store-exec* && $out == *"(Claude Code)"* ]]'
 
 echo "$fails failure(s)"
 exit $((fails > 0))

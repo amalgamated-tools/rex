@@ -53,10 +53,14 @@ setup_links() {
     for f in "$HOME"/.local/share/claude/versions/*; do
       [ -f "$f" ] || continue
       v=$(basename "$f")
-      if ! cmp -s "$f" "$cc_store/versions/$v"; then
-        cp -p "$f" "$cc_store/versions/.$v.tmp" && mv "$cc_store/versions/.$v.tmp" "$cc_store/versions/$v"
+      # Adopted means same bytes AND runnable; a stored copy without the exec bit is
+      # copied again (cp -p keeps the image file's mode).
+      if ! cmp -s "$f" "$cc_store/versions/$v" || [ ! -x "$cc_store/versions/$v" ]; then
+        cp -p "$f" "$cc_store/versions/.$v.tmp" && mv -T "$cc_store/versions/.$v.tmp" "$cc_store/versions/$v"
       fi
-      cmp -s "$f" "$cc_store/versions/$v" || cc_ok=0
+      if ! cmp -s "$f" "$cc_store/versions/$v" || [ ! -x "$cc_store/versions/$v" ]; then
+        cc_ok=0
+      fi
     done
     [ "$cc_ok" = 1 ] && rm -rf "$HOME/.local/share/claude"
   fi
@@ -108,11 +112,16 @@ run_overlay() {
   fi
   # Ignore credential helpers (gh) so a stale login can't shadow the token.
   set -- "$@" -c credential.helper= -c core.askPass=true
-  # A checkout of a different repo (REX_OVERLAY_REPO changed) is never pulled or run:
-  # that would send the token to the old remote and run the old boot.sh.
-  if [ -d "$dir/.git" ] && [ "$(git -C "$dir" remote get-url origin 2>/dev/null)" != "$url" ]; then
-    log "overlay checkout is from another repo; replacing it with $REX_OVERLAY_REPO"
-    rm -rf "$dir.old" && mv "$dir" "$dir.old"
+  # Only a git checkout of this exact repo is pulled and run. Anything else at $dir (a
+  # checkout of another repo after REX_OVERLAY_REPO changed, or a stray directory) is
+  # moved aside: pulling it would send the token to the old remote and run its boot.sh.
+  if { [ -e "$dir" ] || [ -L "$dir" ]; } && ! { [ -d "$dir/.git" ] \
+       && [ "$(git -C "$dir" remote get-url origin 2>/dev/null)" = "$url" ]; }; then
+    log "$dir is not a checkout of $REX_OVERLAY_REPO; moving it aside"
+    if ! rm -rf "$dir.old" || ! mv -T "$dir" "$dir.old"; then
+      log "could not move $dir aside; not running an overlay"
+      return 0
+    fi
   fi
   if [ -d "$dir/.git" ]; then
     timeout -k 10 60 git "$@" -C "$dir" pull -q --ff-only </dev/null \
@@ -120,7 +129,13 @@ run_overlay() {
   else
     rm -rf "$dir.tmp"
     if timeout -k 10 120 git "$@" clone -q "$url" "$dir.tmp" </dev/null; then
-      mv "$dir.tmp" "$dir" && rm -rf "$dir.old"
+      # -T: never move the clone *into* an existing $dir.
+      if [ -e "$dir" ] || [ -L "$dir" ] || ! mv -T "$dir.tmp" "$dir"; then
+        rm -rf "$dir.tmp"
+        log "could not install the overlay checkout; not running an overlay"
+        return 0
+      fi
+      rm -rf "$dir.old"
     else
       rm -rf "$dir.tmp"
       log "overlay clone of $REX_OVERLAY_REPO failed; not running an overlay"
