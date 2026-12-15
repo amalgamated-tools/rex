@@ -80,6 +80,13 @@ run -v "$ve:/data" -e REX_OVERLAY_REPO=/src/one "$img" true 2>/dev/null
 out=$(run -v "$ve:/data" "$img" sh -c 'tr "\n" " " </data/overlay-runs')
 check "pull uses origin even if the branch tracks another remote" '[[ $out == "one one " ]]'
 
+# The token is never sent over plain http. A listener records whatever git sends.
+out=$(run --entrypoint sh -e REX_OVERLAY_REPO=http://127.0.0.1:8080/x.git -e REX_OVERLAY_TOKEN=s3cret-token \
+  "$img" -c '(nc -l -p 8080 > /tmp/req &); sleep 1
+    timeout 20 rex-boot true; sleep 1; echo "--- request:"; cat /tmp/req' 2>&1)
+check "the overlay token is not sent over http" \
+  '[[ $out == *"--- request:"*"GET /x.git/"* && $out != *Authorization* && $out == *"not sending REX_OVERLAY_TOKEN"* ]]'
+
 # REX_REQUIRE_AUTHKEY gate: waits with no key and no identity; runs once a key is set.
 out=$(timeout 15 docker run --rm -v "$va:/data" -e REX_REQUIRE_AUTHKEY=1 "$img" sh -c 'echo started' 2>&1)
 check "gate waits without TS_AUTHKEY" '[[ $out != *started* && $out == *"waiting for a deploy"* ]]'

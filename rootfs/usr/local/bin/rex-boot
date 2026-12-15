@@ -101,8 +101,8 @@ EOF
 }
 
 # Clone or fast-forward the private overlay repo and run its boot.sh.
-# REX_OVERLAY_REPO is owner/name on GitHub, or any git URL or path. REX_OVERLAY_TOKEN, if set, is sent
-# as an HTTP header and never written to disk.
+# REX_OVERLAY_REPO is owner/name on GitHub, or any git URL or path. REX_OVERLAY_TOKEN, if
+# set, is sent as an HTTP header only to https:// URLs, and never written to disk.
 run_overlay() {
   [ -n "$REX_OVERLAY_REPO" ] || return 0
   dir=$DATA/overlay
@@ -112,8 +112,13 @@ run_overlay() {
   esac
   set --
   if [ -n "$REX_OVERLAY_TOKEN" ]; then
-    auth=$(printf 'x-access-token:%s' "$REX_OVERLAY_TOKEN" | base64 | tr -d '\n')
-    set -- -c "http.extraHeader=Authorization: Basic $auth"
+    case $url in
+      https://*)
+        auth=$(printf 'x-access-token:%s' "$REX_OVERLAY_TOKEN" | base64 | tr -d '\n')
+        set -- -c "http.extraHeader=Authorization: Basic $auth"
+        ;;
+      *) log "REX_OVERLAY_REPO is not https; not sending REX_OVERLAY_TOKEN to it" ;;
+    esac
   fi
   # Ignore credential helpers (gh) so a stale login can't shadow the token.
   set -- "$@" -c credential.helper= -c core.askPass=true
