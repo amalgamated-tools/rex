@@ -35,7 +35,7 @@ The old Blueprint named the service `rex`, used the default region, the `starter
 
 The old Blueprint set `REX_TAILSCALE_HOSTNAME=rex-render` on the service. That setting stays, so an existing worker keeps its tailnet name. A local `docker run` that never set the variable is the exception: it now comes up as `rex` instead of `rex-render`, so pass `-e REX_TAILSCALE_HOSTNAME=rex-render` to keep the old name.
 
-To keep the old worker, turn off auto-sync for its Blueprint (or delete the Blueprint but keep the service) before you pull in this change. It still benefits from the new image after a redeploy: it is just named `rex`. To adopt the new name, rename the Render service, then restart it; see renaming below. To replace it instead, delete the old service and its Blueprint, then deploy this one or run `scripts/new-instance.sh`. The new node enrolls again with `TS_AUTHKEY`.
+To keep the old worker, turn off auto-sync for its Blueprint (or delete the Blueprint but keep the service) before you pull in this change. It still benefits from the new image after a redeploy: it is just named `rex`. To adopt the new name, rename the Render service, then remove the old `REX_TAILSCALE_HOSTNAME=rex-render` variable (or set it to the new name), and restart it; see renaming below. The variable takes precedence over the service name. To replace it instead, delete the old service and its Blueprint, then deploy this one or run `scripts/new-instance.sh`. The new node enrolls again with `TS_AUTHKEY`.
 
 ### More instances
 
@@ -112,7 +112,7 @@ At every start, rex-boot moves the Claude Code version from the image into the s
 
 **Don't set a Docker command on the Render service.** A Render `dockerCommand` replaces the image's `ENTRYPOINT`, so rex-boot would not run.
 
-To run the link step again from inside a session, for example from a Claude Code `SessionStart` hook, run `rex-boot --links-only`. To pull and run the overlay as well, run `rex-boot --overlay`.
+To run the link step again from inside a session, for example from a Claude Code `SessionStart` hook, run `rex-boot --links-only`. To pull and run the overlay as well, run `rex-boot --overlay`. Sessions don't inherit `REX_OVERLAY_TOKEN`, so a private https overlay that needs the token can't be pulled this way: the pull fails and the existing checkout runs. To refresh it, restart the service, or supply credentials some other way.
 
 ### Private overlay
 

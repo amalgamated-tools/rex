@@ -87,9 +87,15 @@ elif printf '%s\n' "$names" | grep -qx "$name"; then
 fi
 
 # Fetch first, then parse: in a pipe, a failed request would look like "no such group".
-groups=$(api GET "/env-groups?ownerId=$owner&name=$group") \
+# URL-encode the name, then accept only an exact name match, and only one: linking the
+# wrong group would hand the new worker someone else's secrets.
+group_q=$(jq -rn --arg g "$group" '$g|@uri')
+groups=$(api GET "/env-groups?ownerId=$owner&name=$group_q") \
   || die "could not look up env group $group in $owner"
-group_id=$(printf '%s' "$groups" | jq -r '.[0].envGroup.id // .[0].id // empty')
+matches=$(printf '%s' "$groups" | jq -r --arg g "$group" '[.[] | (.envGroup // .) | select(.name == $g) | .id] | length') \
+  || die "could not parse the env group lookup"
+[ "$matches" -le 1 ] || die "$matches env groups named $group in $owner; rename or delete the extras"
+group_id=$(printf '%s' "$groups" | jq -r --arg g "$group" '[.[] | (.envGroup // .) | select(.name == $g) | .id][0] // empty')
 if [ -z "$group_id" ]; then
   [ -n "$dry" ] || die "env group $group not found in $owner; create it first (see README)"
   group_id="missing: create it before a real run"

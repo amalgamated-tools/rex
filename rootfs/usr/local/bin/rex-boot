@@ -56,7 +56,11 @@ setup_links() {
       # Adopted means same bytes AND runnable; a stored copy without the exec bit is
       # copied again (cp -p keeps the image file's mode).
       if ! cmp -s "$f" "$cc_store/versions/$v" || [ ! -x "$cc_store/versions/$v" ]; then
-        cp -p "$f" "$cc_store/versions/.$v.tmp" && mv -T "$cc_store/versions/.$v.tmp" "$cc_store/versions/$v"
+        # On failure (e.g. disk full) drop the partial copy; the image's version stays.
+        tmp="$cc_store/versions/.$v.tmp"
+        if ! cp -p "$f" "$tmp" || ! mv -T "$tmp" "$cc_store/versions/$v"; then
+          rm -f "$tmp"
+        fi
       fi
       if ! cmp -s "$f" "$cc_store/versions/$v" || [ ! -x "$cc_store/versions/$v" ]; then
         cc_ok=0
@@ -134,8 +138,10 @@ run_overlay() {
   # checkout of another repo after REX_OVERLAY_REPO changed, or a stray directory) is
   # moved aside: pulling it would send the token to the old remote and run its boot.sh.
   # It goes to a new $dir.old.* path and is kept, so nothing in it is ever deleted.
+  # Compare the raw configured URL: `git remote get-url` applies url.*.insteadOf rewrites,
+  # which would make a valid checkout look foreign on every boot.
   if { [ -e "$dir" ] || [ -L "$dir" ]; } && ! { [ -d "$dir/.git" ] \
-       && [ "$(git -C "$dir" remote get-url origin 2>/dev/null)" = "$url" ]; }; then
+       && [ "$(git -C "$dir" config --get remote.origin.url 2>/dev/null)" = "$url" ]; }; then
     aside=$(mktemp -d "$dir.old.XXXXXX") && rmdir "$aside" && mv -T "$dir" "$aside" || {
       log "could not move $dir aside; not running an overlay"
       return 0

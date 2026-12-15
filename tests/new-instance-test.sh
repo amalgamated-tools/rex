@@ -31,7 +31,9 @@ echo "$method ${path%%\?*}" >> "$FAKE_LOG"
 fail() { echo "curl: (22) The requested URL returned error: 500" >&2; exit 22; }
 case "$method ${path%%\?*}" in
   "GET /services") [ "$FAKE_SCENARIO" = services-fail ] && fail; echo "${FAKE_SERVICES:-[]}" ;;
-  "GET /env-groups") [ "$FAKE_SCENARIO" = groups-fail ] && fail; echo '[{"id":"evg-1","name":"rex-shared"}]' ;;
+  "GET /env-groups") [ "$FAKE_SCENARIO" = groups-fail ] && fail; echo "${path#*\?}" > "$FAKE_LOG.query"
+    groups=$FAKE_GROUPS; [ -n "$groups" ] || groups='[{"id":"evg-1","name":"rex-shared"}]'
+    echo "$groups" ;;
   "POST /services") echo '{"service":{"id":"srv-1"},"deployId":"dep-0"}' ;;
   "POST /env-groups/evg-1/services/srv-1") [[ $FAKE_SCENARIO == link-fails* ]] && fail; echo '{}' ;;
   "POST /services/srv-1/suspend") [ "$FAKE_SCENARIO" = link-fails-suspend-fails ] && fail; echo '{}' ;;
@@ -48,7 +50,7 @@ ni() { # SCENARIO [ARGS...]: run the script with the fake API; sets out, status,
   : > "$work/log"; rm -f "$work/log.body"
   out=$(env -i PATH="$work/bin:$jqdir:/usr/bin:/bin" HOME="$work/home" \
     RENDER_API_KEY=test-key FAKE_LOG="$work/log" FAKE_SCENARIO="$scenario" \
-    FAKE_SERVICES="${FAKE_SERVICES:-[]}" sh "$script" --owner tea-test "$@" 2>&1)
+    FAKE_SERVICES="${FAKE_SERVICES:-[]}" FAKE_GROUPS="${FAKE_GROUPS:-}" sh "$script" --owner tea-test "$@" 2>&1)
   status=$?
   calls=$(tr '\n' '|' < "$work/log")
 }
@@ -91,6 +93,17 @@ ni groups-fail --dry-run
 check "failed group lookup fails a dry run too" '(( status != 0 )) && [[ $out == *"could not look up env group"* ]]'
 ni services-fail --dry-run
 check "failed service listing is reported" '(( status != 0 )) && [[ $out == *"could not list services"* ]]'
+
+# Env group matching: exact name only, exactly one, and the name is URL-encoded.
+FAKE_GROUPS='[{"id":"evg-x","name":"other"},{"envGroup":{"id":"evg-1","name":"rex-shared"}}]' ni ok
+check "an unrelated first group is skipped" '(( status == 0 )) && [[ $calls == *"POST /env-groups/evg-1/services/srv-1|"* && $calls != *evg-x* ]]'
+FAKE_GROUPS='[{"id":"evg-1","name":"rex-shared"},{"id":"evg-2","name":"rex-shared"}]' ni ok
+check "duplicate group names stop before creating anything" '(( status != 0 )) && [[ $out == *"2 env groups named rex-shared"* && $calls != *POST* ]]'
+FAKE_GROUPS='[{"id":"evg-x","name":"rex-shared-old"}]' ni ok
+check "a near-miss name counts as not found" '(( status != 0 )) && [[ $out == *"env group rex-shared not found"* && $calls != *POST* ]]'
+FAKE_GROUPS='[{"id":"evg-1","name":"rex shared&x"}]' ni ok --dry-run --group 'rex shared&x'
+check "the group name is URL-encoded in the lookup" \
+  '(( status == 0 )) && [[ $(cat "$work/log.query") == *"name=rex%20shared%26x"* && $out == *"(evg-1)"* ]]'
 
 # Missing configuration.
 out=$(env -i PATH="$work/bin:$jqdir:/usr/bin:/bin" HOME="$work/none" RENDER_API_KEY=k sh "$script" --dry-run 2>&1)

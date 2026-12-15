@@ -11,7 +11,7 @@ cleanup() { rm -rf "$work"; [ ${#vols[@]} -eq 0 ] || docker volume rm -f "${vols
 trap cleanup EXIT
 # Runs in this shell (not a $(...) subshell) so vols, and with it the cleanup, sees every volume.
 newvol() { local v; v=$(docker volume create) || exit 1; vols+=("$v"); printf -v "$1" '%s' "$v"; }
-newvol va; newvol vb; newvol vc; newvol vd; newvol ve; newvol vf
+newvol va; newvol vb; newvol vc; newvol vd; newvol ve; newvol vf; newvol vg; newvol vh
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
 mkrepo() { # DIR BOOT_SH_BODY
   mkdir -p "$1" && printf '#!/bin/sh\n%s\n' "$2" > "$1/boot.sh" && chmod +x "$1/boot.sh"
@@ -22,7 +22,7 @@ mkrepo() { # DIR BOOT_SH_BODY
 # The fixtures under /src keep the host user's UID, but git runs as root in the image and
 # would reject them as "dubious ownership". Trust exactly those fixture repos (git checks
 # the .git dir when cloning from a local path), nothing else.
-fixtures=(stubborn one two evil envdump)
+fixtures=(stubborn one two evil envdump mirror/one)
 trust=(-e GIT_CONFIG_COUNT=${#fixtures[@]})
 for i in "${!fixtures[@]}"; do
   trust+=(-e "GIT_CONFIG_KEY_$i=safe.directory" -e "GIT_CONFIG_VALUE_$i=/src/${fixtures[$i]}/.git")
@@ -134,6 +134,15 @@ out=$(run -v "$vf:/data" -e REX_OVERLAY_REPO=/src/one --entrypoint sh "$img" -c 
 check "moving aside keeps files and leaves unrelated siblings alone" \
   '[[ $out == $'"'"'keep\na\nb\n/src/one\n0'"'"' ]]'
 
+# A url.*.insteadOf rewrite doesn't make a valid checkout look foreign: two boots, one
+# checkout, nothing moved aside. (/src/one is rewritten to its mirror /src/mirror/one.)
+mkdir -p "$work/mirror" && git clone -q "$work/one" "$work/mirror/one"
+out=$(run -v "$vg:/data" -e REX_OVERLAY_REPO=/src/one --entrypoint sh "$img" -c '
+  git config --global url./src/mirror/.insteadOf /src/
+  rex-boot true 2>/dev/null; rex-boot true 2>/dev/null
+  tr "\n" " " </data/overlay-runs; ls -d /data/overlay.old.* 2>/dev/null | wc -l')
+check "an insteadOf rewrite doesn't move a valid checkout aside" '[[ $out == "one one 0" ]]'
+
 # REX_REQUIRE_AUTHKEY gate: waits with no key and no identity; runs once a key is set.
 out=$(timeout 15 docker run --rm -v "$va:/data" -e REX_REQUIRE_AUTHKEY=1 "$img" sh -c 'echo started' 2>&1)
 check "gate waits without TS_AUTHKEY" '[[ $out != *started* && $out == *"waiting for a deploy"* ]]'
@@ -171,6 +180,17 @@ out=$(run -v "$vd:/data" --entrypoint sh "$img" -c '
   claude --version')
 check "failed adoption keeps the image's claude" \
   '[[ $out == *image-dir-kept* && $out == *"(Claude Code)"* ]]'
+
+# A copy that fails partway (a 1 MB store fills up) leaves no partial file behind, and the
+# image's claude still works.
+out=$(timeout -k 5 120 docker run --rm -v "$vh:/data" --mount type=tmpfs,destination=/data/opt/claude-code,tmpfs-size=1m \
+  --entrypoint sh "$img" -c '
+  rex-boot --links-only 2>/dev/null
+  ls -A /data/opt/claude-code/versions | wc -l
+  [ -d /root/.local/share/claude ] && [ ! -L /root/.local/share/claude ] && echo image-dir-kept
+  claude --version')
+check "a failed copy leaves no partial version" \
+  '[[ ${out%%$'"'"'\n'"'"'*} == 0 && $out == *image-dir-kept* && $out == *"(Claude Code)"* ]]'
 
 # Same bytes in the store but no exec bit: copied again, and claude still works.
 out=$(run -v "$vd:/data" --entrypoint sh "$img" -c '
