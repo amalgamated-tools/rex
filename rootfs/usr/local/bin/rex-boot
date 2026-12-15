@@ -66,7 +66,12 @@ setup_links() {
   fi
   [ -e "$HOME/.local/share/claude" ] && [ ! -L "$HOME/.local/share/claude" ] \
     || ln -sfn "$cc_store" "$HOME/.local/share/claude"
-  cc_latest=$(ls "$cc_store/versions" | sort -V | tail -1)
+  # Newest runnable version file; directories, temp files and non-executables don't count.
+  cc_latest=$(
+    for c in "$cc_store"/versions/*; do
+      [ -f "$c" ] && [ -x "$c" ] && basename "$c"
+    done | grep -v '^\.' | sort -V | tail -1
+  )
   # If adopting the image's version failed, ~/.local/share/claude is still the image's
   # own directory and may not hold the store's newest version. Then keep the old link.
   if [ -n "$cc_latest" ] && [ -x "$HOME/.local/share/claude/versions/$cc_latest" ]; then
@@ -124,7 +129,9 @@ run_overlay() {
     fi
   fi
   if [ -d "$dir/.git" ]; then
-    timeout -k 10 60 git "$@" -C "$dir" pull -q --ff-only </dev/null \
+    # Name origin and its HEAD explicitly: a bare pull would follow whatever remote the
+    # branch tracks, which might not be the origin checked above.
+    timeout -k 10 60 git "$@" -C "$dir" pull -q --ff-only origin HEAD </dev/null \
       || log "overlay pull failed; using the existing checkout"
   else
     rm -rf "$dir.tmp"

@@ -6,11 +6,12 @@
 set -u
 img=rex-boot-test fails=0 vols=()
 docker build -q -t "$img" . >/dev/null || { echo "build failed"; exit 1; }
-work=$(mktemp -d)
+work=$(mktemp -d) || { echo "failed to create a temporary directory" >&2; exit 1; }
 cleanup() { rm -rf "$work"; [ ${#vols[@]} -eq 0 ] || docker volume rm -f "${vols[@]}" >/dev/null 2>&1; }
 trap cleanup EXIT
-newvol() { local v; v=$(docker volume create) || exit 1; vols+=("$v"); echo "$v"; }
-va=$(newvol) vb=$(newvol) vc=$(newvol) vd=$(newvol)
+# Runs in this shell (not a $(...) subshell) so vols, and with it the cleanup, sees every volume.
+newvol() { local v; v=$(docker volume create) || exit 1; vols+=("$v"); printf -v "$1" '%s' "$v"; }
+newvol va; newvol vb; newvol vc; newvol vd; newvol ve
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
 mkrepo() { # DIR BOOT_SH_BODY
   mkdir -p "$1" && printf '#!/bin/sh\n%s\n' "$2" > "$1/boot.sh" && chmod +x "$1/boot.sh"
@@ -56,6 +57,17 @@ out=$(run -v "$vc:/data" -e REX_OVERLAY_REPO=/src/one --entrypoint sh "$img" -c 
 check "a stray overlay dir is not run, and the configured repo is cloned and runs" \
   '[[ $out == $'"'"'one\n/src/one'"'"' ]]'
 
+# A checkout whose branch tracks another remote still pulls only from origin.
+# "evil" is a fast-forward of "one", so following it would succeed and run its boot.sh.
+git clone -q "$work/one" "$work/evil" && printf '#!/bin/sh\necho evil >> /data/overlay-runs\n' > "$work/evil/boot.sh" \
+  && git -C "$work/evil" -c user.name=t -c user.email=t@t commit -qam evil
+out=$(run -v "$ve:/data" -e REX_OVERLAY_REPO=/src/one "$img" sh -c '
+  git -C /data/overlay remote add evil /src/evil && git -C /data/overlay fetch -q evil \
+    && git -C /data/overlay branch -q -u evil/main' 2>&1)
+run -v "$ve:/data" -e REX_OVERLAY_REPO=/src/one "$img" true 2>/dev/null
+out=$(run -v "$ve:/data" "$img" sh -c 'tr "\n" " " </data/overlay-runs')
+check "pull uses origin even if the branch tracks another remote" '[[ $out == "one one " ]]'
+
 # REX_REQUIRE_AUTHKEY gate: waits with no key and no identity; runs once a key is set.
 out=$(timeout 15 docker run --rm -v "$va:/data" -e REX_REQUIRE_AUTHKEY=1 "$img" sh -c 'echo started' 2>&1)
 check "gate waits without TS_AUTHKEY" '[[ $out != *started* && $out == *"waiting for a deploy"* ]]'
@@ -67,6 +79,18 @@ out=$(run -v "$va:/data" "$img" sh -c '
   touch /data/opt/claude-code/versions/999.0.0
   rex-boot --links-only 2>/dev/null; claude --version' 2>&1)
 check "claude link skips a non-executable newest version" '[[ $out == *"(Claude Code)"* ]]'
+
+# A directory named like a newer version is ignored, and a valid persisted update below an
+# invalid (non-executable) highest version is still chosen.
+out=$(run -v "$va:/data" "$img" sh -c '
+  rm -f /data/opt/claude-code/versions/999.0.0
+  mkdir -p /data/opt/claude-code/versions/1000.0.0
+  printf "#!/bin/sh\necho persisted-update\n" > /data/opt/claude-code/versions/500.0.0
+  chmod +x /data/opt/claude-code/versions/500.0.0
+  touch /data/opt/claude-code/versions/900.0.0
+  rex-boot --links-only 2>/dev/null; claude; readlink ~/.local/bin/claude' 2>&1)
+check "claude picks the newest runnable version file" \
+  '[[ $out == *persisted-update* && $out == */versions/500.0.0 ]]'
 
 # Failed adoption on a fresh disk: a directory sits where the image's version file must go,
 # and the store also holds a newer runnable version. The image's directory and a working

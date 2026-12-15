@@ -48,7 +48,7 @@ Creating the service starts a deploy before the env group is linked. The script 
 
 To rename an instance, rename the Render service (or set `REX_TAILSCALE_HOSTNAME`) and restart it. rex sends the hostname at every start, so the node keeps its identity and only its name changes. This works unless someone renamed the node by hand in the Tailscale admin console. rex requests a new certificate for the new name, and you'll need to update the endpoint in `rex hosts`.
 
-If you leave `TS_AUTHKEY` empty, the service logs print a `https://login.tailscale.com/a/...` link. Open it to sign the node in yourself.
+On a fresh Blueprint deployment, if you leave `TS_AUTHKEY` empty, the service logs print a `https://login.tailscale.com/a/...` link. Open it to sign the node in yourself. Workers created by `scripts/new-instance.sh` don't do this. They set `REX_REQUIRE_AUTHKEY=1`, so until they have a saved identity they wait for `TS_AUTHKEY` and print no link.
 
 ## Connect
 
