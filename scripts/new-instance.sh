@@ -8,7 +8,8 @@
 #                                [--repo URL] [--branch main] [--dry-run]
 #
 # Needs curl and jq. The API key comes from RENDER_API_KEY, or else from the Render CLI's
-# login (~/.render/cli.yaml), which also gives the default workspace (--owner).
+# login (~/.render/cli.yaml, refreshed via `render whoami` first), which also gives the
+# default workspace (--owner).
 set -eu
 
 region=virginia plan=pro disk=20 name= group=rex-shared owner= dry=
@@ -34,8 +35,21 @@ command -v jq >/dev/null || die "jq is required"
 
 cli_yaml=${RENDER_CLI_CONFIG_PATH:-$HOME/.render/cli.yaml}
 yaml_get() { [ -f "$cli_yaml" ] && sed -n "s/^$1: *//p" "$cli_yaml" | head -1; }
-key=${RENDER_API_KEY:-$(sed -n '/^api:/,/^[^ ]/s/^ *key: *//p' "$cli_yaml" 2>/dev/null | head -1)}
-[ -n "$key" ] || die "set RENDER_API_KEY or run 'render login'"
+cli_api() { sed -n "/^api:/,/^[^ ]/s/^ *$1: *//p" "$cli_yaml" 2>/dev/null | head -1; }
+if [ -n "${RENDER_API_KEY:-}" ]; then
+  key=$RENDER_API_KEY
+else
+  # `render login` stores an expiring OAuth token. Any authenticated CLI call refreshes it
+  # when needed, so make one before reading the file, then check it hasn't expired.
+  command -v render >/dev/null && render whoami -o json >/dev/null 2>&1 || true
+  key=$(cli_api key)
+  [ -n "$key" ] || die "set RENDER_API_KEY or run 'render login'"
+  exp=$(cli_api expires_at)
+  case $exp in ''|*[!0-9]*) ;; *)
+    [ "$exp" -gt $(($(date +%s) + 60)) ] \
+      || die "the Render CLI token in $cli_yaml has expired; run 'render login' or set RENDER_API_KEY" ;;
+  esac
+fi
 owner=${owner:-$(yaml_get workspace || true)}
 [ -n "$owner" ] || die "pass --owner tea-... (no workspace in $cli_yaml)"
 
