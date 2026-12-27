@@ -90,12 +90,13 @@ fi
 # URL-encode the name, then accept only an exact name match, and only one: linking the
 # wrong group would hand the new worker someone else's secrets.
 group_q=$(jq -rn --arg g "$group" '$g|@uri')
-# Collect matches from every page, so a duplicate on a later page is still caught.
+# Collect matches from every page, so a duplicate on a later page is still caught. Each is
+# "ID ENVIRONMENT", with no ENVIRONMENT if the group isn't in a project.
 ids= cursor=
 while :; do
   page=$(api GET "/env-groups?ownerId=$owner&name=$group_q&limit=100${cursor:+&cursor=$cursor}") \
     || die "could not look up env group $group in $owner"
-  found=$(printf '%s' "$page" | jq -r --arg g "$group" '.[] | (.envGroup // .) | select(.name == $g) | .id') \
+  found=$(printf '%s' "$page" | jq -r --arg g "$group" '.[] | (.envGroup // .) | select(.name == $g) | "\(.id) \(.environmentId // "")"') \
     || die "could not parse the env group lookup"
   ids="$ids${found:+$found
 }"
@@ -104,13 +105,16 @@ while :; do
 done
 matches=$(printf '%s' "$ids" | grep -c . || true)
 [ "$matches" -le 1 ] || die "$matches env groups named $group in $owner; rename or delete the extras"
-group_id=$(printf '%s' "$ids" | head -1)
+match=$(printf '%s' "$ids" | head -1)
+group_id=${match%% *} env_id=${match#* }
 if [ -z "$group_id" ]; then
   [ -n "$dry" ] || die "env group $group not found in $owner; create it first (see README)"
   group_id="missing: create it before a real run"
 fi
 
-body=$(jq -n --arg name "$name" --arg owner "$owner" --arg repo "$repo" --arg branch "$branch" \
+# A group in a project environment can only be linked to services in that same environment, so
+# create the worker there.
+body=$(jq -n --arg env "$env_id" --arg name "$name" --arg owner "$owner" --arg repo "$repo" --arg branch "$branch" \
   --arg region "$region" --arg plan "$plan" --argjson disk "$disk" '{
     type: "background_worker", name: $name, ownerId: $owner,
     repo: $repo, branch: $branch, autoDeploy: "yes",
@@ -120,12 +124,13 @@ body=$(jq -n --arg name "$name" --arg owner "$owner" --arg repo "$repo" --arg br
       envSpecificDetails: {dockerfilePath: "./Dockerfile", dockerContext: "."},
       disk: {name: "rex-data", mountPath: "/data", sizeGB: $disk}
     }
-  }')
+  } + (if $env == "" then {} else {environmentId: $env} end)')
 
 echo "name:   $name"
 echo "owner:  $owner"
 echo "region: $region  plan: $plan  disk: ${disk} GB"
 echo "group:  $group ($group_id)"
+[ -z "$env_id" ] || echo "env:    $env_id (the group's project environment)"
 [ -z "$dry" ] || { echo "(dry run: nothing created)"; exit 0; }
 
 created=$(api POST /services "$body")

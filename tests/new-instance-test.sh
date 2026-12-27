@@ -68,6 +68,13 @@ check "payload: worker named rex-va-1 in virginia with a disk" \
   '[[ $(jq -r "[.type,.name,.serviceDetails.region,.serviceDetails.disk.mountPath]|join(\" \")" <<<"$body") == "background_worker rex-va-1 virginia /data" ]]'
 check "payload: sets REX_REQUIRE_AUTHKEY=1" \
   '[[ $(jq -r ".envVars[]|select(.key==\"REX_REQUIRE_AUTHKEY\").value" <<<"$body") == 1 ]]'
+check "payload: no environmentId when the group is not in a project" \
+  '[[ $(jq "has(\"environmentId\")" <<<"$body") == false && $out != *"env: "* ]]'
+
+# A group in a project environment only links to services in that environment.
+FAKE_GROUPS='[{"envGroup":{"id":"evg-1","name":"rex-shared","environmentId":"evm-1"}}]' ni ok
+check "creates the worker in the group's environment" \
+  '(( status == 0 )) && [[ $(jq -r .environmentId "$work/log.body") == evm-1 && $calls == *"POST /env-groups/evg-1/services/srv-1|"* ]]'
 
 # Name picking skips names in use.
 FAKE_SERVICES='[{"service":{"name":"rex-va-1"}},{"service":{"name":"rex-va-2"}}]' ni ok --dry-run

@@ -50,7 +50,7 @@ scripts/new-instance.sh --dry-run      # shows the name it would use, e.g. rex-v
 scripts/new-instance.sh                # --region, --plan, --disk and --name override the defaults
 ```
 
-The script uses your `render login` (or `RENDER_API_KEY`). It creates the worker with a disk, links the `rex-shared` env group, and deploys. Every instance shares one `TS_AUTHKEY`, so make it reusable.
+The script uses your `render login` (or `RENDER_API_KEY`). It creates the worker with a disk, links the `rex-shared` env group, and deploys. If the group belongs to a project environment, the worker is created in that environment, because Render only links the two within the same one. Every instance shares one `TS_AUTHKEY`, so make it reusable.
 
 Creating the service starts a deploy before the env group is linked. The script sets `REX_REQUIRE_AUTHKEY=1` on the service, so that first deploy waits instead of starting rex without `TS_AUTHKEY`. While it waits, it logs `waiting for a deploy with TS_AUTHKEY`. A node that already has a saved identity starts normally. If linking the group fails, the script suspends the worker.
 
